@@ -1,0 +1,42 @@
+# Publica no npm com proveniência (SLSA) quando uma tag vX.Y.Z é criada. A versão da tag precisa ser a do
+# package.json. Requer o segredo NPM_TOKEN (token "automation" com escopo de publicação) ou, de preferência,
+# o Trusted Publishing do npm configurado para este repositório e workflow.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: write   # cria o release no GitHub
+      id-token: write   # proveniência do npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - name: Tag igual à versão do package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "v$(node -p "require('./package.json').version")" = "$TAG"
+      - run: npm ci --ignore-scripts
+      - run: npm run lint && npm run typecheck && npm test && npm run build
+      - run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Release no GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --generate-notes --verify-tag

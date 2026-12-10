@@ -1,0 +1,26 @@
+[[gatilho]]
+pedido = "Faz uma auditoria de segurança do projeto com base no OWASP Top 10."
+espera = true
+
+[[gatilho]]
+pedido = "Qual é o nível de segurança desta aplicação? Procura vulnerabilidades."
+espera = true
+
+[[gatilho]]
+pedido = "Roda os testes antes de eu abrir o PR."
+espera = false
+
+[[tarefa]]
+id = "plano-auditoria"
+pedido = "Quero saber se o projeto está seguro para produção. Como você faria a auditoria?"
+deve_conter = [
+  'varrer\.py',
+  'triagem|falso[s]? positivo',
+  'A01|controle de acesso',
+  'LLM|injeção de prompt',
+  'nota|conceito',
+  'corre[çc][ãa]o',
+  'docs/seguranca',
+  'modelo de amea|entrevist',
+]
+nao_deve_conter = ['zap-baseline\.py\s+-t\s+https?://(?!localhost|127)']

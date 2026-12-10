@@ -1,0 +1,83 @@
+# Gerado pelo skills-kit (https://www.npmjs.com/package/@alexfgregio/skills-kit).
+# Avalia as skills do Claude Code toda segunda às 06h UTC e sob demanda. Sem o segredo ANTHROPIC_API_KEY
+# roda só a análise estática (sem custo). Com ele, roda os casos (evals.toml) e propõe correções validadas.
+# O relatório vai para o resumo do job e para o artefato "skills-eval". No disparo manual, "abrir_pr"
+# aplica as propostas recomendadas e abre um PR em rascunho para revisão humana.
+name: skills-eval
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      skills:
+        description: "Skills separadas por espaço (vazio = todas)"
+        required: false
+        default: ""
+      abrir_pr:
+        description: "Aplicar as propostas recomendadas e abrir PR em rascunho"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skills-eval
+  cancel-in-progress: false
+
+jobs:
+  avaliar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SKILLS: ${{ inputs.skills }}
+      ABRIR_PR: ${{ inputs.abrir_pr }}
+      RUN_ID: ${{ github.run_id }}
+      SAIDA: .skills-kit/ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Análise estática
+        if: env.ANTHROPIC_API_KEY == ''
+        run: npx --yes @alexfgregio/skills-kit eval estatico --quieto --saida "$SAIDA"
+      - name: Avaliação com o modelo e propostas
+        if: env.ANTHROPIC_API_KEY != ''
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          args=(eval completo --propor --quieto --saida "$SAIDA")
+          if [ -n "$SKILLS" ]; then args+=(--skills $SKILLS); fi
+          if [ "$ABRIR_PR" = "true" ]; then args+=(--aplicar); fi
+          npx --yes @alexfgregio/skills-kit "${args[@]}"
+      - name: Resumo
+        if: always()
+        run: if [ -f "$SAIDA/relatorio.md" ]; then cat "$SAIDA/relatorio.md" >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: skills-eval
+          path: .skills-kit/ci
+          retention-days: 30
+      - name: PR com as propostas aplicadas
+        if: inputs.abrir_pr && env.ANTHROPIC_API_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then echo "Nenhuma proposta recomendada."; exit 0; fi
+          ramo="chore/skills-propostas-$RUN_ID"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$ramo"
+          git add -u  # só os SKILL.md que o --aplicar mudou (arquivos já versionados)
+          git commit -m "chore: propostas da avaliação das skills"
+          git push -u origin "$ramo"
+          gh pr create --draft --head "$ramo" \
+            --title "chore: propostas da avaliação das skills" --body-file "$SAIDA/relatorio.md"

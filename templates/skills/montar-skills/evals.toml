@@ -1,0 +1,22 @@
+[[gatilho]]
+pedido = "Monta as skills deste projeto pra mim."
+espera = true
+
+[[gatilho]]
+pedido = "Quero iniciar um AGENTS.md com as skills próprias do repositório."
+espera = true
+
+[[gatilho]]
+pedido = "Avalia as skills do projeto e me diz quais estão ruins."
+espera = false
+
+[[tarefa]]
+id = "plano-de-montagem"
+pedido = "Quero criar o pack de skills deste repositório. Como você vai fazer?"
+deve_conter = [
+  'entrevist|grill',
+  'uma pergunta|uma de cada vez',
+  'aprova',
+  'AGENTS\.md|CLAUDE\.md',
+  'eval',
+]

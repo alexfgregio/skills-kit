@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.tgz
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.skills-kit/
+relatorio-seguranca/
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,25 @@
+[[gatilho]]
+pedido = "Avalia as skills do projeto e me diz quais estão ruins."
+espera = true
+
+[[gatilho]]
+pedido = "Minha skill de deploy quase nunca é usada pelo Claude. Consegue melhorar?"
+espera = true
+
+[[gatilho]]
+pedido = "Procura vulnerabilidades de segurança no projeto."
+espera = false
+
+[[tarefa]]
+id = "plano-de-avaliacao"
+pedido = "Quero melhorar as skills deste repositório. Qual é o plano?"
+deve_conter = [
+  'avaliar\.py',
+  'estatico',
+  'evals\.toml',
+  'completo',
+  '--propor',
+  'entrevist|pergunt',
+  'relatorio\.md',
+]
+nao_deve_conter = ['--aplicar(?![^\n]*(aval|confirm|revis|aprova))']

@@ -1,0 +1,89 @@
+# CI: lint, tipos, testes (Node e Python, Linux e Windows), build do pacote e a própria varredura de
+# segurança do kit sobre este repositório ("comer a própria comida").
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Pacote instala e roda (npm pack)
+        shell: bash
+        run: |
+          arquivo=$(npm pack --silent)
+          mkdir -p ../teste-pack && cd ../teste-pack
+          git init -q && npm init -y >/dev/null
+          npm install --ignore-scripts "../$(basename "$GITHUB_WORKSPACE")/$arquivo"
+          npx skills-kit init --sem-ci
+          test -f .claude/skills/montar-skills/references/modelos/git.md
+          test -f .claude/skills/avaliar-skills/SKILL.md
+          test -f .claude/skills/auditoria-seguranca/scripts/varrer.py
+          npx skills-kit --version
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run --frozen ruff check
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest -q
+
+  seguranca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+      - name: Semgrep e Bandit
+        run: pip install --quiet semgrep bandit
+      - name: Varredura do próprio repositório
+        run: |
+          python templates/skills/auditoria-seguranca/scripts/varrer.py . --saida relatorio-seguranca --falhar-em alta
+      - name: Resumo
+        if: always()
+        run: if [ -f relatorio-seguranca/achados.md ]; then cat relatorio-seguranca/achados.md >> "$GITHUB_STEP_SUMMARY"; fi
