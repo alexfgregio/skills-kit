@@ -361,3 +361,113 @@ def test_git_da_varredura_e_chamado_por_caminho_absoluto(
     monkeypatch.setattr(subprocess, "run", run_falso)
     varrer.listar_arquivos(tmp_path)
     assert chamados and all(os.path.isabs(c) for c in chamados)
+
+
+def _yarn_falso(monkeypatch: pytest.MonkeyPatch, versao: str, saida_audit: str = "") -> list[list[str]]:
+    chamadas: list[list[str]] = []
+
+    def rodar_falso(cmd: list[str], raiz: Path, tempo: int) -> tuple[int, str, str]:
+        chamadas.append(cmd[1:])
+        return 0, f"{versao}\n" if "--version" in cmd else saida_audit, ""
+
+    monkeypatch.setattr(varrer, "localizar", lambda nome, **_: [nome] if nome == "yarn" else None)
+    monkeypatch.setattr(varrer, "rodar", rodar_falso)
+    return chamadas
+
+
+@pytest.mark.parametrize(
+    ("rc", "conteudo"),
+    [
+        (".yarnrc.yml", "yarnPath: ./mal.js\n"),
+        (".yarnrc.yml", "plugins:\n  - path: ./mal.cjs\n"),
+        (".yarnrc.yml", '"yarn\\x50ath": ./mal.js\n'),
+        (".yarnrc", 'yarn-path "./mal.js"\n'),
+        ("../.yarnrc.yml", "yarnPath: ./mal.js\n"),
+    ],
+)
+def test_yarn_audit_pulado_quando_repositorio_executa_codigo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rc: str, conteudo: str
+) -> None:
+    (tmp_path / ".git").mkdir()
+    raiz = tmp_path / "app"
+    _write(raiz, "package.json", "{}")
+    _write(raiz, "yarn.lock", "")
+    _write(raiz, rc, conteudo)
+    chamadas = _yarn_falso(monkeypatch, "1.22.22")
+    res = varrer.varrer(raiz, tmp_path / "saida")
+    [execucao] = [e for e in res.execucoes if e.ferramenta == "audit-js"]
+    assert execucao.status == "pulada" and Path(rc).name in execucao.detalhe
+    assert not chamadas
+
+
+def test_yarn_classico_usa_o_audit_embutido(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # No Yarn 1, "yarn npm audit" rodaria o script "npm" do package.json do repositório.
+    _write(tmp_path, "yarn.lock", "")
+    _write(tmp_path, ".yarnrc.yml", "nodeLinker: node-modules\n")
+    advisory = {"id": 7, "module_name": "pacote", "title": "falha", "severity": "high"}
+    linhas = [{"type": "auditAdvisory", "data": {"advisory": advisory}}, {"type": "auditSummary", "data": {}}]
+    chamadas = _yarn_falso(monkeypatch, "1.22.22", "\n".join(json.dumps(x) for x in linhas))
+    [achado] = varrer.ferramenta_audit_js(tmp_path, 10, tmp_path)
+    assert chamadas == [["--version"], ["audit", "--json"]]
+    assert (achado.regra, achado.severidade) == ("7", "alta")
+
+
+def test_yarn_berry_usa_npm_audit_e_versao_desconhecida_nao_roda(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "yarn.lock", "")
+    chamadas = _yarn_falso(monkeypatch, "4.5.0")
+    varrer.ferramenta_audit_js(tmp_path, 10, tmp_path)
+    assert chamadas == [["--version"], ["npm", "audit", "--json"]]
+    chamadas = _yarn_falso(monkeypatch, "")
+    with pytest.raises(RuntimeError):
+        varrer.ferramenta_audit_js(tmp_path, 10, tmp_path)
+    assert chamadas == [["--version"]]
+
+
+def test_pnpm_audit_ignora_pnpmfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, "pnpm-lock.yaml", "")
+    chamadas: list[list[str]] = []
+
+    def rodar_falso(cmd: list[str], raiz: Path, tempo: int) -> tuple[int, str, str]:
+        chamadas.append(cmd)
+        return 0, "{}", ""
+
+    monkeypatch.setattr(varrer, "localizar", lambda nome, **_: [nome])
+    monkeypatch.setattr(varrer, "rodar", rodar_falso)
+    varrer.ferramenta_audit_js(tmp_path, 10, tmp_path)
+    assert chamadas == [["pnpm", "--config.ignore-pnpmfile=true", "audit", "--json"]]
+
+
+def test_subprocessos_nao_obedecem_ao_gerenciador_do_repositorio() -> None:
+    env = {k.lower(): v for k, v in (varrer.ambiente() or {}).items()}
+    assert env["yarn_ignore_path"] == "1"
+    assert env["corepack_enable_project_spec"] == env["corepack_env_file"] == "0"
+    assert env["pnpm_config_ignore_pnpmfile"] == env["npm_config_ignore_pnpmfile"] == "true"
+    assert env["pnpm_config_pm_on_fail"] == "ignore"
+    assert env["pnpm_config_manage_package_manager_versions"] == "false"
+
+
+@pytest.mark.parametrize("extensao", [".cmd", ".BAT", ".exe"])
+def test_hadolint_em_cmd_pula_nome_que_o_shell_interpretaria(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extensao: str
+) -> None:
+    perigosos = ["a&calc/Dockerfile", "Dockerfile.%PATH%", "x^y.dockerfile"]
+    seguros = ["Dockerfile", "meu app/Dockerfile.prod"]
+    for arquivo in perigosos + seguros:
+        _write(tmp_path, arquivo, "FROM x:1\n")
+    analisados: list[str] = []
+
+    def rodar_falso(cmd: list[str], raiz: Path, tempo: int) -> tuple[int, str, str]:
+        analisados.append(cmd[-1])
+        return 0, "[]", ""
+
+    monkeypatch.setattr(varrer, "localizar", lambda nome, **_: [f"hadolint{extensao}"])
+    monkeypatch.setattr(varrer, "rodar", rodar_falso)
+    achados = varrer.ferramenta_hadolint(tmp_path, 10, tmp_path)
+    if extensao == ".exe":
+        assert sorted(analisados) == sorted(perigosos + seguros) and not achados
+    else:
+        assert sorted(analisados) == sorted(seguros)
+        assert sorted(a.arquivo for a in achados) == sorted(perigosos)
+        assert {a.severidade for a in achados} == {"info"}

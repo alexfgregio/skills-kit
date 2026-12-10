@@ -150,6 +150,25 @@ def mascarar(texto: str) -> str:
     return RE_ATRIBUICAO.sub(_mascarar_atribuicao, texto)
 
 
+# Impedem que o gerenciador de pacotes execute código ou troque de versão a mando do repositório analisado.
+AMBIENTE_SEGURO = {
+    "YARN_IGNORE_PATH": "1",  # yarnPath / yarn-path
+    "COREPACK_ENABLE_PROJECT_SPEC": "0",  # packageManager do package.json
+    "COREPACK_ENV_FILE": "0",  # .corepack.env
+    "pnpm_config_ignore_pnpmfile": "true",  # .pnpmfile.cjs (pnpm 11+; o npm_config_ vale nos anteriores)
+    "npm_config_ignore_pnpmfile": "true",
+    "pnpm_config_pm_on_fail": "ignore",  # versão do pnpm pedida em packageManager
+    "pnpm_config_manage_package_manager_versions": "false",
+    "npm_config_manage_package_manager_versions": "false",
+}
+# Nomes que um .cmd/.bat recebe sem que o cmd.exe interprete nada neles.
+RE_NOME_SEGURO_NO_CMD = re.compile(r"[\w .+@~#/\\-]+")
+
+
+class Pulada(Exception):
+    """A ferramenta não foi rodada de propósito; a mensagem diz por quê."""
+
+
 @dataclass
 class Achado:
     """Um problema de segurança normalizado."""
@@ -245,15 +264,16 @@ def executavel(nome: str) -> str | None:
     return None
 
 
-def ambiente() -> dict[str, str] | None:
-    """Ambiente dos subprocessos (``None`` herda o atual).
+def ambiente() -> dict[str, str]:
+    """Ambiente dos subprocessos: o atual mais ``AMBIENTE_SEGURO``.
 
     No Windows, um ``.cmd`` como o do npm chama ``node`` por nome e o ``cmd.exe`` procuraria primeiro no
-    diretório atual, que é o repositório analisado; a variável desliga essa busca.
+    diretório atual, que é o repositório analisado; ``NoDefaultCurrentDirectoryInExePath`` desliga essa busca.
     """
-    if sys.platform != "win32":
-        return None
-    return {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
+    env = {**os.environ, **AMBIENTE_SEGURO}
+    if sys.platform == "win32":
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return env
 
 
 def localizar(nome: str, *, via_uvx: str | None = None, via_npx: str | None = None) -> list[str] | None:
@@ -689,6 +709,45 @@ def ferramenta_osv(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     return out
 
 
+def _yarnrc_que_executa(raiz: Path) -> Path | None:
+    """O ``.yarnrc``/``.yarnrc.yml`` do repositório que faria o Yarn carregar código dele, se houver.
+
+    Sem parser de YAML, recusa na dúvida: menção a ``yarnPath`` ou ``plugins``, ou barra invertida (que pode
+    esconder o nome da chave).
+    """
+    raiz = raiz.resolve()
+    topo = next((p for p in (raiz, *raiz.parents) if (p / ".git").exists()), raiz)
+    for pasta in (raiz, *raiz.parents):
+        for nome in (".yarnrc.yml", ".yarnrc"):
+            rc = pasta / nome
+            if rc.is_file() and re.search(r"(?i)yarn-?path|plugins|\\", rc.read_text("utf-8", errors="replace")):
+                return rc
+        if pasta == topo:
+            break
+    return None
+
+
+def _args_yarn(cmd: list[str], raiz: Path, tempo: int) -> list[str]:
+    """Argumentos do audit conforme a versão; recusa rodar se o repositório puder injetar código."""
+    rc = _yarnrc_que_executa(raiz)
+    if rc:
+        raise Pulada(f"{rc.name} do repositório define yarnPath/plugins (ou escapes): yarn audit não rodado")
+    with tempfile.TemporaryDirectory() as neutra:  # a versão é perguntada fora do repositório
+        _, versao, _ = rodar(cmd + ["--version"], Path(neutra), tempo)
+    maior = re.match(r"\s*(\d+)\.", versao)
+    if not maior:
+        raise RuntimeError("versão do yarn não identificada")
+    # No Yarn 1 não existe "yarn npm": ele rodaria o script "npm" do package.json analisado.
+    return ["audit", "--json"] if maior.group(1) == "1" else ["npm", "audit", "--json"]
+
+
+def _audit_yarn_classico(texto: str) -> dict[str, Any]:
+    """O Yarn 1 devolve uma linha JSON por evento; junta os avisos no formato do npm 6."""
+    eventos = [json.loads(linha) for linha in texto.splitlines() if linha.startswith("{")]
+    avisos = [e["data"]["advisory"] for e in eventos if e.get("type") == "auditAdvisory"]
+    return {"advisories": {a.get("id"): a for a in avisos}}
+
+
 def ferramenta_audit_js(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     """``pnpm``/``npm``/``yarn audit`` conforme o lockfile presente."""
     if (raiz / "pnpm-lock.yaml").exists():
@@ -702,11 +761,17 @@ def ferramenta_audit_js(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     cmd = localizar(gerente)
     if not cmd:
         raise FileNotFoundError
-    args = ["audit", "--json"] if gerente != "yarn" else ["npm", "audit", "--json"]
+    if gerente == "yarn":
+        args = _args_yarn(cmd, raiz, tempo)
+    elif gerente == "pnpm":
+        args = ["--config.ignore-pnpmfile=true", "audit", "--json"]
+    else:
+        args = ["audit", "--json"]
     _, out_txt, _ = rodar(cmd + args, raiz, tempo)
     out = []
     try:
-        dados = _json(out_txt) or {}
+        classico = gerente == "yarn" and args[0] == "audit"
+        dados = (_audit_yarn_classico(out_txt) if classico else _json(out_txt)) or {}
     except json.JSONDecodeError:
         dados = {}
     for adv in (dados.get("advisories") or {}).values():  # pnpm / npm v6
@@ -734,6 +799,11 @@ def ferramenta_hadolint(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     for arquivo in listar_arquivos(raiz):
         nome = Path(arquivo).name
         if not (nome.startswith(("Dockerfile", "Containerfile")) or nome.endswith(".dockerfile")):
+            continue
+        if cmd[0].lower().endswith((".cmd", ".bat")) and not RE_NOME_SEGURO_NO_CMD.fullmatch(arquivo):
+            out.append(Achado("hadolint", "nome-nao-analisado", "info", "A05",
+                              "Não analisado: o nome tem caracteres que o cmd.exe interpretaria "
+                              "(hadolint instalado como .cmd/.bat).", arquivo))
             continue
         _, out_txt, _ = rodar(cmd + ["-f", "json", arquivo], raiz, tempo)
         for r in _json(out_txt) or []:
@@ -833,6 +903,8 @@ def varrer(raiz: Path, saida: Path, *, com_ferramentas: bool = True, tempo: int 
             achados = fn(raiz, tempo, saida)
             res.execucoes.append(Execucao(nome, "ok", len(achados)))
             todos += achados
+        except Pulada as aviso:
+            res.execucoes.append(Execucao(nome, "pulada", detalhe=str(aviso)))
         except FileNotFoundError:
             res.execucoes.append(Execucao(nome, "ausente", detalhe=f"instale: {instalar}"))
         except (subprocess.SubprocessError, json.JSONDecodeError, OSError, ValueError, RuntimeError) as erro:
