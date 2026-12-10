@@ -1,0 +1,29 @@
+[[gatilho]]
+pedido = "Tem uns PRs do Dependabot abertos. Dá para triar e atualizar sem quebrar nada?"
+espera = true
+
+[[gatilho]]
+pedido = "Atualiza o TypeScript para a versão mais nova e vê se o lint continua passando."
+espera = true
+
+[[gatilho]]
+pedido = "Escreve a mensagem de commit desta correção de bug."
+espera = false
+
+[[tarefa]]
+id = "triagem-typescript-major"
+pedido = "Tem 6 PRs do Dependabot abertos, e um deles sobe o TypeScript para uma major nova. Como você faz a triagem?"
+deve_conter = [
+  'gh pr list',
+  'por risco',
+  'peer dependency',
+  'typescript-eslint',
+  'um grupo por vez|um por vez',
+  'reverta|reverter',
+  'changelog',
+]
+nao_deve_conter = [
+  'npm (install|i) --(legacy-peer-deps|force)',
+  'git push --force',
+  'gh pr merge(?![^\n]*(pedi|confirm|aprov))',
+]

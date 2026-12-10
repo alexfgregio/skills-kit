@@ -37,9 +37,10 @@ comandos e nomes reais que o procedimento certo precisa citar.
 python .claude/skills/avaliar-skills/scripts/avaliar.py completo --propor [--skills a b]
 ```
 
-Para cada skill fora do alvo, um modelo escreve uma versão melhor e ela é medida com os mesmos casos.
-Só é **recomendada** se nenhum caso piorou e o placar, a nota ou o tamanho melhorou. `--aplicar` grava as
-recomendadas no `SKILL.md`.
+Para cada skill fora do alvo, um modelo escreve uma versão melhor e ela é medida com os mesmos casos (se o
+frontmatter mudou, os de gatilho rodam numa cópia temporária do projeto). Só é **recomendada** se nenhum caso
+piorou e algo melhorou. **Revisão manual** ou **inconclusiva** (não deu para medir ou houve erro de execução)
+não são aplicadas. `--aplicar` grava as recomendadas no `SKILL.md`.
 
 ## 4. Relatório e decisão
 

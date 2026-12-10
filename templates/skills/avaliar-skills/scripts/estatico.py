@@ -17,8 +17,12 @@ A configuração vem de ``.claude/skills-kit.toml`` (ver ``Config``); tudo tem p
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
+import sys
+import textwrap
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +42,7 @@ NAO_SIMBOLOS = frozenset(
     }
 )
 RE_FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
+RE_BLOCO_YAML = re.compile(r"[>|][+-]?\d?[+-]?")  # indicador de valor em bloco: >, |, >-, |2+ …
 RE_CRASE = re.compile(r"`([^`\n]+)`")
 RE_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RE_MAKE = re.compile(r"(?:^|[\s;&(])make ([a-z][a-z0-9_-]*)", re.M)
@@ -50,6 +55,38 @@ RE_BLOCO = re.compile(r"```.*?```", re.S)
 RE_GATILHO = re.compile(r"\"([^\"]{3,})\"")
 # Seção final que confere o resultado (verificar, conferir, relatório, validar, "Fim").
 RE_VERIFICAR = re.compile(r"^#+\s*(\d+\.\s*)?(verific|confer|relat|valid|fim|check|verify)", re.I | re.M)
+
+
+def executavel(nome: str) -> str | None:
+    """Caminho do programa no PATH, sem procurar no diretório atual.
+
+    O repositório analisado não é confiável, e no Windows o ``shutil.which`` e o ``CreateProcess`` olham o
+    diretório atual antes do PATH. Aqui só valem as entradas absolutas do PATH; uma pasta do projeto que o
+    usuário pôs nele (um venv, por exemplo) é escolha dele e continua valendo. Fora do Windows, ``which``.
+    """
+    if sys.platform != "win32":
+        return shutil.which(nome)
+    extensoes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+    for pasta in os.environ.get("PATH", "").split(os.pathsep):
+        pasta = pasta.strip('"')
+        if not os.path.isabs(pasta):
+            continue
+        for extensao in filter(None, extensoes):
+            arquivo = os.path.join(pasta, nome + extensao)
+            if os.path.isfile(arquivo):
+                return arquivo
+    return None
+
+
+def ambiente() -> dict[str, str] | None:
+    """Ambiente dos subprocessos (``None`` herda o atual).
+
+    No Windows, um ``.cmd`` como o do npm chama ``node`` por nome e o ``cmd.exe`` procuraria primeiro no
+    diretório atual, que é o repositório analisado; a variável desliga essa busca.
+    """
+    if sys.platform != "win32":
+        return None
+    return {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
 
 
 @dataclass
@@ -118,15 +155,34 @@ class Skill:
     corpo: str
 
 
+def _valor_em_bloco(marca: str, seguintes: list[str]) -> str:
+    """Lê o bloco indentado de uma chave: ``|`` mantém as linhas; ``>`` junta as de um mesmo parágrafo."""
+    bloco: list[str] = []
+    for linha in seguintes:
+        if linha.strip() and not linha[0].isspace():
+            break
+        bloco.append(linha)
+    texto = textwrap.dedent("\n".join(bloco)).strip()
+    if marca.startswith("|"):
+        return texto
+    paragrafos = re.split(r"\n\s*\n", texto)
+    return "\n".join(" ".join(p.split()) for p in paragrafos)
+
+
 def _separar(texto: str) -> tuple[dict[str, str], str]:
     meta: dict[str, str] = {}
     m = RE_FRONTMATTER.match(texto)
     if not m:
         return meta, texto
-    for linha in m.group(1).splitlines():
+    linhas = m.group(1).splitlines()
+    for i, linha in enumerate(linhas):
         chave, sep, valor = linha.partition(":")
         if sep and not linha.startswith(" "):
-            meta[chave.strip()] = valor.strip().strip("\"'")
+            valor = valor.strip()
+            if RE_BLOCO_YAML.fullmatch(valor):
+                meta[chave.strip()] = _valor_em_bloco(valor, linhas[i + 1 :])
+            else:
+                meta[chave.strip()] = valor.strip("\"'")
     return meta, texto[m.end() :]
 
 
@@ -222,10 +278,13 @@ def simbolos_citados(skill: Skill, extras: frozenset[str] = frozenset()) -> list
 def simbolo_existe(root: Path, simbolo: str) -> bool:
     """O símbolo aparece em algum arquivo versionado (fora de Markdown e de ``.claude``)?
 
-    Fora de um repositório git, não dá para conferir: considera que existe.
+    Fora de um repositório git (ou sem ``git``), não dá para conferir: considera que existe.
     """
+    git = executavel("git")
+    if git is None:
+        return True
     r = subprocess.run(
-        ["git", "grep", "--untracked", "-qwF", simbolo, "--", ":!*.md", ":!.claude", ":!.agents"],
+        [git, "grep", "--untracked", "-qwF", simbolo, "--", ":!*.md", ":!.claude", ":!.agents"],
         cwd=root,
         capture_output=True,
     )

@@ -23,7 +23,8 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,8 @@ PASTAS_IGNORADAS = {
     "vendor", ".next", ".nuxt", "coverage", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox",
     ".idea", ".vscode", ".terraform", "bin", "obj", ".gradle", "Pods", "site-packages", "worktrees",
 }
+# Nomes que tanto são saída de build quanto pasta de código: se versionados, entram na varredura.
+PASTAS_AMBIGUAS = {"bin", "env", "out", "obj", "build", "target", "vendor"}
 EXTENSOES_TEXTO = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".go", ".rb", ".php", ".cs",
     ".rs", ".swift", ".scala", ".c", ".cc", ".cpp", ".h", ".sh", ".bash", ".ps1", ".yml", ".yaml",
@@ -93,6 +96,77 @@ RE_PLACEHOLDER = re.compile(
     r"\{\{|os\.environ|getenv|process\.env|test|teste|sample|redacted|none|null|secret_key_here)",
     re.I,
 )
+
+
+# Formatos de segredo reconhecíveis sozinhos (os das regras ``segredo-*``, tolerando valor cortado).
+RE_SEGREDO_SOLTO = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{8,}|AIza[0-9A-Za-z_\-]{20,}"
+    r"|(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{10,}|xox[abprs]-[A-Za-z0-9-]{8,}"
+    r"|[sr]k_live_[0-9A-Za-z]{8,}|sk-ant-[A-Za-z0-9_\-]{8,}|sk-(?:proj-)?[A-Za-z0-9_\-]{20,})"
+)
+# Corpo de chave privada: tudo depois do cabeçalho.
+RE_CHAVE_PRIVADA = re.compile(
+    r"(-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\[rn]|\s)*)([^\s\\\"'`-][\s\S]*)"
+)
+# Mensagem do B105/B106/B107: o valor vai até a última aspa, mesmo que contenha aspas.
+RE_SENHA_BANDIT = re.compile(r"(Possible hardcoded password: ')(.*)(?=')")
+# ``nome = valor`` em que o nome indica segredo; o valor vem entre aspas (grupos 2 e 3) ou solto (4 e 5).
+RE_ATRIBUICAO = re.compile(
+    r"""(?i)(?<![\w.-])"""
+    r"""([\w.-]*?(?:password|passwd|pwd|senha|secret|token|api[_-]?key)[\w.-]*+\\?["']?\]?"""
+    r"""(?:\s*:\s*[A-Za-z_][\w\[\]| .]*?(?=\s*=))?"""
+    r"""\s*(?:===|!==|==|!=|=>|:=|=|:)\s*)"""
+    r"""(?:([rbuf]{0,2}\\?(["'`]))((?:\\.|(?!\3)[^\\\n])+)|([^\s"'`,;&#)}\]]+))"""
+)
+# Valor solto que é código (chamada, atributo, índice), marcador ou palavra da linguagem, não um segredo.
+RE_VALOR_CODIGO = re.compile(
+    r"(?i)^(?:[$%{<*\[(].*|[A-Za-z_]\w*[.(\[].*|none|null|nil|undefined|true|false|await|new|yield|str|string|bytes|int"
+    r"|\d{1,5}|[A-Za-z_]*(?:password|passwd|senha|secret|token|api_?key)[A-Za-z_]*)$"
+)
+
+
+def _cortar(segredo: str) -> str:
+    return (segredo[:4] if len(segredo) > 4 else "") + "…"
+
+
+def _mascarar_atribuicao(m: re.Match[str]) -> str:
+    nome, abre, _, entre_aspas, solto = m.groups()
+    if entre_aspas is not None:
+        marcador = re.fullmatch(r"\$?\{.*\}|<.*>|%\w", entre_aspas)
+        return m.group(0) if marcador else nome + abre + _cortar(entre_aspas)
+    resto = m.string[m.end() :]
+    # "secret: use um cofre" é prosa, não atribuição: depois de ":" o valor solto tem de encerrar o trecho.
+    prosa = nome.rstrip().endswith(":") and re.match(r"[ \t]+[^\s#]", resto)
+    if prosa or RE_VALOR_CODIGO.match(solto):
+        return m.group(0)
+    return nome + _cortar(solto)
+
+
+def mascarar(texto: str) -> str:
+    """Esconde os segredos de um texto, deixando só os 4 primeiros caracteres de cada um."""
+    texto = RE_CHAVE_PRIVADA.sub(lambda m: m.group(1) + _cortar(m.group(2)), texto)
+    texto = RE_SEGREDO_SOLTO.sub(lambda m: _cortar(m.group(0)), texto)
+    texto = RE_SENHA_BANDIT.sub(lambda m: m.group(1) + _cortar(m.group(2)), texto)
+    return RE_ATRIBUICAO.sub(_mascarar_atribuicao, texto)
+
+
+# Impedem que o gerenciador de pacotes execute código ou troque de versão a mando do repositório analisado.
+AMBIENTE_SEGURO = {
+    "YARN_IGNORE_PATH": "1",  # yarnPath / yarn-path
+    "COREPACK_ENABLE_PROJECT_SPEC": "0",  # packageManager do package.json
+    "COREPACK_ENV_FILE": "0",  # .corepack.env
+    "pnpm_config_ignore_pnpmfile": "true",  # .pnpmfile.cjs (pnpm 11+; o npm_config_ vale nos anteriores)
+    "npm_config_ignore_pnpmfile": "true",
+    "pnpm_config_pm_on_fail": "ignore",  # versão do pnpm pedida em packageManager
+    "pnpm_config_manage_package_manager_versions": "false",
+    "npm_config_manage_package_manager_versions": "false",
+}
+# Nomes que um .cmd/.bat recebe sem que o cmd.exe interprete nada neles.
+RE_NOME_SEGURO_NO_CMD = re.compile(r"[\w .+@~#/\\-]+")
+
+
+class Pulada(Exception):
+    """A ferramenta não foi rodada de propósito; a mensagem diz por quê."""
 
 
 @dataclass
@@ -169,22 +243,55 @@ def _cwe_num(valor: Any) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def executavel(nome: str) -> str | None:
+    """Caminho do programa no PATH, sem procurar no diretório atual.
+
+    O repositório analisado não é confiável, e no Windows o ``shutil.which`` e o ``CreateProcess`` olham o
+    diretório atual antes do PATH. Aqui só valem as entradas absolutas do PATH; uma pasta do projeto que o
+    usuário pôs nele (um venv, por exemplo) é escolha dele e continua valendo. Fora do Windows, ``which``.
+    """
+    if sys.platform != "win32":
+        return shutil.which(nome)
+    extensoes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+    for pasta in os.environ.get("PATH", "").split(os.pathsep):
+        pasta = pasta.strip('"')
+        if not os.path.isabs(pasta):
+            continue
+        for extensao in filter(None, extensoes):
+            arquivo = os.path.join(pasta, nome + extensao)
+            if os.path.isfile(arquivo):
+                return arquivo
+    return None
+
+
+def ambiente() -> dict[str, str]:
+    """Ambiente dos subprocessos: o atual mais ``AMBIENTE_SEGURO``.
+
+    No Windows, um ``.cmd`` como o do npm chama ``node`` por nome e o ``cmd.exe`` procuraria primeiro no
+    diretório atual, que é o repositório analisado; ``NoDefaultCurrentDirectoryInExePath`` desliga essa busca.
+    """
+    env = {**os.environ, **AMBIENTE_SEGURO}
+    if sys.platform == "win32":
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return env
+
+
 def localizar(nome: str, *, via_uvx: str | None = None, via_npx: str | None = None) -> list[str] | None:
     """Comando para rodar a ferramenta: binário no PATH, ``uvx`` ou ``npx``; ``None`` se não houver."""
-    caminho = shutil.which(nome)
+    caminho = executavel(nome)
     if caminho:
         return [caminho]
-    if via_uvx and shutil.which("uvx"):
-        return [shutil.which("uvx") or "uvx", "--python", "3.12", via_uvx]
-    if via_npx and shutil.which("npx"):
-        return [shutil.which("npx") or "npx", "--yes", via_npx]
+    if via_uvx and (uvx := executavel("uvx")):
+        return [uvx, "--python", "3.12", via_uvx]
+    if via_npx and (npx := executavel("npx")):
+        return [npx, "--yes", via_npx]
     return None
 
 
 def rodar(cmd: list[str], raiz: Path, tempo: int) -> tuple[int, str, str]:
     """Roda um comando e devolve (código, stdout, stderr)."""
     proc = subprocess.run(
-        cmd, cwd=raiz, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cmd, cwd=raiz, env=ambiente(), capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=tempo, stdin=subprocess.DEVNULL,
     )
     return proc.returncode, proc.stdout, proc.stderr
@@ -198,7 +305,7 @@ def _json(texto: str) -> Any:
 
 def _cauda(texto: str) -> str:
     linhas = [linha for linha in (texto or "").strip().splitlines() if linha.strip()]
-    return linhas[-1][:150] if linhas else "sem mensagem"
+    return linhas[-1] if linhas else "sem mensagem"
 
 
 def _lista(valor: Any) -> str:
@@ -235,17 +342,38 @@ def _rel(raiz: Path, caminho: str) -> str:
         return caminho.replace("\\", "/").removeprefix("./")
 
 
+def _git_ls(raiz: Path, *opcoes: str) -> list[str] | None:
+    git = executavel("git")
+    if git is None:
+        return None
+    r = subprocess.run(
+        [git, "ls-files", *opcoes], cwd=raiz, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    return r.stdout.splitlines() if r.returncode == 0 else None
+
+
+def _ignorado(raiz: Path, arquivo: str, ignoradas: set[str]) -> bool:
+    partes = Path(arquivo).parts
+    if set(partes) & ignoradas:
+        return True
+    # "env" versionado entra, menos quando é um ambiente virtual.
+    return any(
+        parte == "env" and any(raiz.joinpath(*partes[:j], "pyvenv.cfg").is_file() for j in range(i + 1, len(partes)))
+        for i, parte in enumerate(partes)
+    )
+
+
 def listar_arquivos(raiz: Path) -> list[str]:
     """Arquivos do projeto (``git ls-files`` respeita o .gitignore; senão, percorre o disco)."""
-    if (raiz / ".git").exists() and shutil.which("git"):
-        r = subprocess.run(
-            ["git", "ls-files", "-co", "--exclude-standard"], cwd=raiz, capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-        )
-        if r.returncode == 0:
+    if (raiz / ".git").exists():
+        versionados = _git_ls(raiz, "-c")
+        soltos = _git_ls(raiz, "-o", "--exclude-standard")
+        if versionados is not None and soltos is not None:
+            grupos = ((versionados, PASTAS_IGNORADAS - PASTAS_AMBIGUAS), (soltos, PASTAS_IGNORADAS))
             return [
-                f for f in r.stdout.splitlines()
-                if f and not set(Path(f).parts) & PASTAS_IGNORADAS and (raiz / f).is_file()
+                f for lista, ignoradas in grupos for f in lista
+                if f and not _ignorado(raiz, f, ignoradas) and (raiz / f).is_file()
             ]
     arquivos: list[str] = []
     for pasta, subpastas, nomes in os.walk(raiz):
@@ -423,13 +551,11 @@ def regras_proprias(raiz: Path, arquivos: list[str]) -> list[Achado]:
                 if rid == "segredo-generico" and RE_PLACEHOLDER.search(m.group(1)):
                     continue
                 n = texto.count("\n", 0, m.start()) + 1
-                trecho = linhas[n - 1].strip()[:160] if n <= len(linhas) else ""
+                trecho = linhas[n - 1].strip() if n <= len(linhas) else ""
                 fim = texto.count("\n", 0, m.end()) + 1
                 vizinhas = " ".join(linhas[max(0, n - 1) : min(len(linhas), fim + 1)])
                 if any(marca in vizinhas for marca in SUPRESSOES):
                     continue
-                if rid.startswith("segredo"):
-                    trecho = re.sub(r"([\"'=:]\s*[\"']?)([^\"'\s]{4})[^\"'\s]+", r"\1\2…", trecho)
                 achados.append(
                     Achado("regras-proprias", rid, "baixa" if em_teste and sev != "critica" else sev,
                            owasp, msg, arquivo, n, f"CWE-{cwe}", trecho, fix, em_teste)
@@ -447,18 +573,27 @@ def regras_proprias(raiz: Path, arquivos: list[str]) -> list[Achado]:
 # ---------------------------------------------------------------- ferramentas externas
 
 
+@contextmanager
+def _relatorio_cru(arq: Path) -> Iterator[Path]:
+    """Apaga o relatório da ferramenta ao sair, com ou sem erro: ele traz os segredos sem máscara."""
+    try:
+        yield arq
+    finally:
+        arq.unlink(missing_ok=True)
+
+
 def ferramenta_semgrep(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     """Semgrep com os conjuntos OWASP Top 10, segredos e segurança geral."""
     cmd = localizar("semgrep", via_uvx="semgrep")
     if not cmd:
         raise FileNotFoundError
-    arq = saida / "semgrep.json"
-    _, _, err = rodar(cmd + ["scan", "--config", "p/owasp-top-ten", "--config", "p/secrets", "--config",
-                 "p/security-audit", "--json", "--quiet", "--metrics=off", "--output", str(arq), "."],
-          raiz, tempo)
-    if not arq.exists():
-        raise RuntimeError(f"semgrep não gerou saída: {_cauda(err)}")
-    dados = json.loads(arq.read_text(encoding="utf-8", errors="replace"))
+    with _relatorio_cru(saida / "semgrep.json") as arq:
+        _, _, err = rodar(cmd + ["scan", "--config", "p/owasp-top-ten", "--config", "p/secrets", "--config",
+                     "p/security-audit", "--json", "--quiet", "--metrics=off", "--output", str(arq), "."],
+              raiz, tempo)
+        if not arq.exists():
+            raise RuntimeError(f"semgrep não gerou saída: {_cauda(err)}")
+        dados = json.loads(arq.read_text(encoding="utf-8", errors="replace"))
     out = []
     for r in dados.get("results", []):
         extra = r.get("extra", {})
@@ -467,10 +602,10 @@ def ferramenta_semgrep(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
         rotulo = " ".join(meta.get("owasp", [])) if isinstance(meta.get("owasp"), list) else str(meta.get("owasp", ""))
         out.append(Achado("semgrep", r.get("check_id", "").rsplit(".", 1)[-1],
                           severidade_de(meta.get("impact") or extra.get("severity", "")),
-                          owasp_de(rotulo, cwe), extra.get("message", "").strip()[:300],
+                          owasp_de(rotulo, cwe), extra.get("message", "").strip(),
                           _rel(raiz, r.get("path", "")), int(r.get("start", {}).get("line", 0)),
                           f"CWE-{cwe}" if cwe else "",
-                          "" if extra.get("lines") == "requires login" else (extra.get("lines") or "").strip()[:160]))
+                          "" if extra.get("lines") == "requires login" else (extra.get("lines") or "").strip()))
     return out
 
 
@@ -479,7 +614,9 @@ def ferramenta_bandit(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     cmd = localizar("bandit", via_uvx="bandit")
     if not cmd:
         raise FileNotFoundError
-    excl = ",".join(f"./{p}" for p in sorted(PASTAS_IGNORADAS))
+    # Pasta ambígua com arquivo versionado não pode ir para o -x.
+    presentes = {Path(a).parts[0] for a in listar_arquivos(raiz) if len(Path(a).parts) > 1}
+    excl = ",".join(f"./{p}" for p in sorted(PASTAS_IGNORADAS - (PASTAS_AMBIGUAS & presentes)))
     _, out_txt, err = rodar(cmd + ["-r", ".", "-f", "json", "-q", "-s", "B101", "-x", excl], raiz, tempo)
     dados = _json(out_txt)
     if dados is None:
@@ -495,7 +632,7 @@ def ferramenta_bandit(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
         out.append(Achado("bandit", f"{r.get('test_id')}-{r.get('test_name')}",
                           "baixa" if em_teste else sev, owasp_de(cwe=cwe), r.get("issue_text", ""),
                           arquivo, int(r.get("line_number", 0)), f"CWE-{cwe}" if cwe else "",
-                          (r.get("code") or "").strip().splitlines()[0][:160] if r.get("code") else "",
+                          (r.get("code") or "").strip().splitlines()[0] if r.get("code") else "",
                           em_teste=em_teste))
     return out
 
@@ -505,11 +642,11 @@ def ferramenta_gitleaks(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     cmd = localizar("gitleaks")
     if not cmd:
         raise FileNotFoundError
-    arq = saida / "gitleaks.json"
-    modo = ["detect", "--source", "."] if (raiz / ".git").exists() else ["detect", "--no-git", "--source", "."]
-    rodar(cmd + modo + ["--redact", "--no-banner", "--report-format", "json", "--report-path", str(arq)],
-          raiz, tempo)
-    dados = json.loads(arq.read_text(encoding="utf-8", errors="replace") or "[]") if arq.exists() else []
+    with _relatorio_cru(saida / "gitleaks.json") as arq:
+        modo = ["detect", "--source", "."] if (raiz / ".git").exists() else ["detect", "--no-git", "--source", "."]
+        rodar(cmd + modo + ["--redact", "--no-banner", "--report-format", "json", "--report-path", str(arq)],
+              raiz, tempo)
+        dados = json.loads(arq.read_text(encoding="utf-8", errors="replace") or "[]") if arq.exists() else []
     return [
         Achado("gitleaks", r.get("RuleID", ""), "critica", "A07",
                f"Segredo: {r.get('Description', '')}" + (f" (commit {r['Commit'][:8]})" if r.get("Commit") else ""),
@@ -524,17 +661,17 @@ def ferramenta_trivy(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     cmd = localizar("trivy")
     if not cmd:
         raise FileNotFoundError
-    arq = saida / "trivy.json"
-    rodar(cmd + ["fs", "--scanners", "vuln,misconfig,secret", "--format", "json", "--quiet",
-                 "--output", str(arq), "."], raiz, tempo)
-    dados = json.loads(arq.read_text(encoding="utf-8", errors="replace")) if arq.exists() else {}
+    with _relatorio_cru(saida / "trivy.json") as arq:
+        rodar(cmd + ["fs", "--scanners", "vuln,misconfig,secret", "--format", "json", "--quiet",
+                     "--output", str(arq), "."], raiz, tempo)
+        dados = json.loads(arq.read_text(encoding="utf-8", errors="replace")) if arq.exists() else {}
     out = []
     for res in dados.get("Results", []) or []:
         alvo = _rel(raiz, res.get("Target", ""))
         for v in res.get("Vulnerabilities", []) or []:
             fix = v.get("FixedVersion")
             out.append(Achado("trivy", v.get("VulnerabilityID", ""), severidade_de(v.get("Severity", "")),
-                              "A03", f"{v.get('PkgName')} {v.get('InstalledVersion')}: {v.get('Title', '')}"[:300],
+                              "A03", f"{v.get('PkgName')} {v.get('InstalledVersion')}: {v.get('Title', '')}",
                               alvo, 0, _lista(v.get("CweIDs"))[:40],
                               correcao=f"Atualize para {fix}." if fix else "Sem versão corrigida: avalie trocar/mitigar."))
         for m in res.get("Misconfigurations", []) or []:
@@ -568,8 +705,47 @@ def ferramenta_osv(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
                 except ValueError:
                     sev = "media"
                 out.append(Achado("osv-scanner", v.get("id", ""), sev, "A03",
-                                  f"{info.get('name')} {info.get('version')}: {v.get('summary', '')}"[:300], alvo))
+                                  f"{info.get('name')} {info.get('version')}: {v.get('summary', '')}", alvo))
     return out
+
+
+def _yarnrc_que_executa(raiz: Path) -> Path | None:
+    """O ``.yarnrc``/``.yarnrc.yml`` do repositório que faria o Yarn carregar código dele, se houver.
+
+    Sem parser de YAML, recusa na dúvida: menção a ``yarnPath`` ou ``plugins``, ou barra invertida (que pode
+    esconder o nome da chave).
+    """
+    raiz = raiz.resolve()
+    topo = next((p for p in (raiz, *raiz.parents) if (p / ".git").exists()), raiz)
+    for pasta in (raiz, *raiz.parents):
+        for nome in (".yarnrc.yml", ".yarnrc"):
+            rc = pasta / nome
+            if rc.is_file() and re.search(r"(?i)yarn-?path|plugins|\\", rc.read_text("utf-8", errors="replace")):
+                return rc
+        if pasta == topo:
+            break
+    return None
+
+
+def _args_yarn(cmd: list[str], raiz: Path, tempo: int) -> list[str]:
+    """Argumentos do audit conforme a versão; recusa rodar se o repositório puder injetar código."""
+    rc = _yarnrc_que_executa(raiz)
+    if rc:
+        raise Pulada(f"{rc.name} do repositório define yarnPath/plugins (ou escapes): yarn audit não rodado")
+    with tempfile.TemporaryDirectory() as neutra:  # a versão é perguntada fora do repositório
+        _, versao, _ = rodar(cmd + ["--version"], Path(neutra), tempo)
+    maior = re.match(r"\s*(\d+)\.", versao)
+    if not maior:
+        raise RuntimeError("versão do yarn não identificada")
+    # No Yarn 1 não existe "yarn npm": ele rodaria o script "npm" do package.json analisado.
+    return ["audit", "--json"] if maior.group(1) == "1" else ["npm", "audit", "--json"]
+
+
+def _audit_yarn_classico(texto: str) -> dict[str, Any]:
+    """O Yarn 1 devolve uma linha JSON por evento; junta os avisos no formato do npm 6."""
+    eventos = [json.loads(linha) for linha in texto.splitlines() if linha.startswith("{")]
+    avisos = [e["data"]["advisory"] for e in eventos if e.get("type") == "auditAdvisory"]
+    return {"advisories": {a.get("id"): a for a in avisos}}
 
 
 def ferramenta_audit_js(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
@@ -585,11 +761,17 @@ def ferramenta_audit_js(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
     cmd = localizar(gerente)
     if not cmd:
         raise FileNotFoundError
-    args = ["audit", "--json"] if gerente != "yarn" else ["npm", "audit", "--json"]
+    if gerente == "yarn":
+        args = _args_yarn(cmd, raiz, tempo)
+    elif gerente == "pnpm":
+        args = ["--config.ignore-pnpmfile=true", "audit", "--json"]
+    else:
+        args = ["audit", "--json"]
     _, out_txt, _ = rodar(cmd + args, raiz, tempo)
     out = []
     try:
-        dados = _json(out_txt) or {}
+        classico = gerente == "yarn" and args[0] == "audit"
+        dados = (_audit_yarn_classico(out_txt) if classico else _json(out_txt)) or {}
     except json.JSONDecodeError:
         dados = {}
     for adv in (dados.get("advisories") or {}).values():  # pnpm / npm v6
@@ -618,6 +800,11 @@ def ferramenta_hadolint(raiz: Path, tempo: int, saida: Path) -> list[Achado]:
         nome = Path(arquivo).name
         if not (nome.startswith(("Dockerfile", "Containerfile")) or nome.endswith(".dockerfile")):
             continue
+        if cmd[0].lower().endswith((".cmd", ".bat")) and not RE_NOME_SEGURO_NO_CMD.fullmatch(arquivo):
+            out.append(Achado("hadolint", "nome-nao-analisado", "info", "A05",
+                              "Não analisado: o nome tem caracteres que o cmd.exe interpretaria "
+                              "(hadolint instalado como .cmd/.bat).", arquivo))
+            continue
         _, out_txt, _ = rodar(cmd + ["-f", "json", arquivo], raiz, tempo)
         for r in _json(out_txt) or []:
             sev = {"error": "media", "warning": "baixa"}.get(r.get("level", ""), "info")
@@ -638,6 +825,12 @@ FERRAMENTAS: list[tuple[str, Callable[[Path, int, Path], list[Achado]], set[str]
 
 
 # ---------------------------------------------------------------- consolidação e relatório
+
+
+def _sanear(achado: Achado) -> None:
+    """Mascara e só então corta: cortar antes deixaria pedaço de segredo irreconhecível."""
+    achado.trecho = mascarar(achado.trecho[:4000])[:160]
+    achado.mensagem = mascarar(achado.mensagem[:4000])[:300]
 
 
 def deduplicar(achados: list[Achado]) -> list[Achado]:
@@ -710,12 +903,16 @@ def varrer(raiz: Path, saida: Path, *, com_ferramentas: bool = True, tempo: int 
             achados = fn(raiz, tempo, saida)
             res.execucoes.append(Execucao(nome, "ok", len(achados)))
             todos += achados
+        except Pulada as aviso:
+            res.execucoes.append(Execucao(nome, "pulada", detalhe=str(aviso)))
         except FileNotFoundError:
             res.execucoes.append(Execucao(nome, "ausente", detalhe=f"instale: {instalar}"))
         except (subprocess.SubprocessError, json.JSONDecodeError, OSError, ValueError, RuntimeError) as erro:
-            res.execucoes.append(Execucao(nome, "erro", detalhe=str(erro)[:150]))
+            res.execucoes.append(Execucao(nome, "erro", detalhe=mascarar(str(erro)[:4000])[:150]))
     cache: dict[str, list[str]] = {}
     res.achados = deduplicar([a for a in todos if not suprimido(raiz, a, cache)])
+    for achado in res.achados:  # ponto único: nada chega a achados.json/.md sem passar por aqui
+        _sanear(achado)
     return res
 
 

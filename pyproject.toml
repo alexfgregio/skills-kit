@@ -2,7 +2,7 @@
 # scripts usam apenas a biblioteca padrão do Python 3.11+).
 [project]
 name = "skills-kit-dev"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
 dependencies = []
 
@@ -34,5 +34,5 @@ convention = "google"
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["templates/skills/avaliar-skills/scripts", "templates/skills/auditoria-seguranca/scripts/varrer.py", "scripts"]
+files = ["templates/skills/avaliar-skills/scripts", "templates/skills/auditoria-seguranca/scripts/varrer.py", "templates/skills/revisar-harness/scripts/inventario.py", "scripts"]
 mypy_path = "templates/skills/avaliar-skills/scripts"

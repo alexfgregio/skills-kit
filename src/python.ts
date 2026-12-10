@@ -1,15 +1,35 @@
 import { spawnSync } from "node:child_process";
+import { ambienteSemProjeto, montarComando, resolverExecutavel } from "./executavel.js";
 
 /** Roda um comando e devolve o código de saída (``null`` se não deu para iniciar). */
 export type Spawn = (cmd: string, args: string[], opts: { cwd: string; inherit: boolean }) => number | null;
 
-export const realSpawn: Spawn = (cmd, args, { cwd, inherit }) => {
-  // Sem shell e com argumentos em lista; `cmd` vem da lista fixa de candidatos ou do SKILLS_KIT_PYTHON do
-  // próprio usuário, nunca do repositório analisado.
-  // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
-  const r = spawnSync(cmd, args, { cwd, stdio: inherit ? "inherit" : "ignore", windowsHide: true });
-  return r.error ? null : r.status;
-};
+export function criarSpawn(env: NodeJS.ProcessEnv): Spawn {
+  return (cmd, args, { cwd, inherit }) => {
+    const arquivo = resolverExecutavel(cmd, { cwd, env });
+    if (!arquivo) return null;
+    const lote = /\.(cmd|bat)$/i.test(arquivo);
+    const comando = montarComando(arquivo, args, lote ? ambienteSemProjeto({ cwd, env }) : env);
+    if (!comando) {
+      console.error(`Não executei ${arquivo}: um argumento tem ", %, ! ou quebra de linha, que o cmd.exe`);
+      console.error("interpretaria. Retire o caractere ou use um executável .exe (veja SKILLS_KIT_PYTHON).");
+      return null;
+    }
+    // Argumentos em lista, ou escapados por montarComando para .cmd/.bat; `cmd` vem da lista fixa de candidatos
+    // ou do SKILLS_KIT_PYTHON do próprio usuário, e é resolvido fora do repositório analisado.
+    // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
+    const r = spawnSync(comando.arquivo, comando.args, {
+      cwd,
+      env: comando.env,
+      stdio: inherit ? "inherit" : "ignore",
+      windowsHide: true,
+      windowsVerbatimArguments: comando.verbatim,
+    });
+    return r.error ? null : r.status;
+  };
+}
+
+export const realSpawn: Spawn = (cmd, args, opts) => criarSpawn(process.env)(cmd, args, opts);
 
 const VERSAO_MINIMA = "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)";
 

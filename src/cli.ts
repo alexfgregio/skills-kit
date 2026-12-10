@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type NomeSkill, type Selecao, SKILLS, interpretarSelecao, listagem } from "./catalogo.js";
-import { type Agente, PASTAS_AGENTE, instaladaEm, instalar, script } from "./instalar.js";
+import { mesmaPasta } from "./executavel.js";
+import { type Agente, PASTAS_AGENTE, instaladaEm, instalar, maisAntiga, script, versaoInstalada } from "./instalar.js";
 import { type Spawn, acharPython, realSpawn, rodarScript } from "./python.js";
 
 export const HELP = `skills-kit: avaliação das skills do Claude Code e auditoria de segurança para qualquer projeto.
@@ -10,9 +12,9 @@ export const HELP = `skills-kit: avaliação das skills do Claude Code e auditor
 Uso: skills-kit <comando> [opções]
 
 Comandos:
-  init [pasta]         Instala as skills escolhidas (montar-skills, avaliar-skills, auditoria-seguranca), a
-                       configuração, os workflows do GitHub e o .gitignore. Em terminal, pergunta o que
-                       instalar. Não sobrescreve nada.
+  init [pasta]         Instala as skills escolhidas, a configuração, os workflows do GitHub e o .gitignore.
+                       Em terminal, pergunta o que instalar. Não sobrescreve nada. Na pasta home, instala só
+                       as skills.
   listar               Mostra as skills e os modelos que dá para escolher
   update [pasta]       Atualiza os scripts e referências das skills instaladas (mantém SKILL.md e evals.toml;
                        --forcar troca tudo)
@@ -20,11 +22,13 @@ Comandos:
                        (escreve evals.toml). Opções repassadas ao avaliar.py (--skills, --modelo, --saida...)
   seguranca [pasta]    Varredura de segurança OWASP (scanners instalados + regras próprias). Opções repassadas
                        ao varrer.py (--saida, --sem-ferramentas, --falhar-em alta)
-  doctor               Confere Python, claude, git e os scanners de segurança
+  harness [pasta]      Inventário somente leitura do harness do Claude Code; sem pasta, o topo do git. Opções
+                       repassadas ao inventario.py (--so-projeto, --saida, --falhar-em alta)
+  doctor               Confere Python, claude, git, os scanners de segurança e a versão das skills instaladas
 
 Opções do init/update:
   --skills a,b         Escolhe skills e modelos (veja "listar"); "todas" é o padrão fora do terminal
-  --so montar|eval|seguranca
+  --so montar|eval|seguranca|harness|projeto|dependencias|versao
                        Atalho para uma só skill do kit
   --agente claude|agents|todos
                        .claude/skills (padrão), .agents/skills (Codex e outros) ou os dois
@@ -40,6 +44,8 @@ export interface Deps {
   err(m: string): void;
   versao(): string;
   spawn?: Spawn;
+  /** Pasta home; sem isto, a do sistema. */
+  home?: string;
 }
 
 function raizGit(inicio: string): string {
@@ -56,6 +62,10 @@ const ATALHOS: Record<string, NomeSkill> = {
   montar: "montar-skills",
   eval: "avaliar-skills",
   seguranca: "auditoria-seguranca",
+  harness: "revisar-harness",
+  projeto: "revisar-projeto",
+  dependencias: "atualizar-dependencias",
+  versao: "publicar-versao",
 };
 
 /** O que instalar, ou o texto do erro. Sem opção: tudo no ``init``, o que já existe no ``update``. */
@@ -69,7 +79,8 @@ function selecionar(
   if (skills !== undefined) return interpretarSelecao(skills);
   if (so !== undefined) {
     const skill = ATALHOS[so];
-    return skill ? { skills: [skill] } : `--so aceita "montar", "eval" ou "seguranca" (veio "${so}").`;
+    if (skill) return { skills: [skill] };
+    return `--so aceita ${Object.keys(ATALHOS).join(", ")} (veio "${so}").`;
   }
   if (modo === "init") return { skills: [...SKILLS] };
   return { skills: SKILLS.filter((s) => instaladaEm(raiz, s).length > 0) };
@@ -102,25 +113,68 @@ function instalarCmd(args: string[], deps: Deps, modo: "init" | "update"): numbe
     deps.out('Nenhuma skill do kit instalada. Use "skills-kit init".');
     return 0;
   }
-  const res = instalar({ raiz, ...selecao, agente, ci: !values["sem-ci"], forcar: Boolean(values.forcar), modo });
+  const naHome = mesmaPasta(raiz, deps.home ?? homedir());
+  const res = instalar({
+    raiz,
+    ...selecao,
+    agente,
+    ci: !values["sem-ci"],
+    forcar: Boolean(values.forcar),
+    modo,
+    versao: deps.versao(),
+    soSkills: naHome,
+  });
   for (const f of res.criados) deps.out(`  + ${f}`);
   for (const f of res.atualizados) deps.out(`  ~ ${f}`);
   if (res.mantidos.length) deps.out(`  = ${res.mantidos.length} arquivo(s) já existiam e foram mantidos`);
+  if (naHome) deps.out("Esta é a sua pasta home: só as skills, sem workflows, .gitignore nem skills-kit.toml.");
   if (modo === "init") {
     deps.out("");
     deps.out("Pronto. Próximos passos:");
     const tem = (s: NomeSkill) => selecao.skills.includes(s);
-    if (tem("montar-skills")) deps.out('  - No seu agente, peça: "monte as skills deste projeto"');
+    const pedidos: [NomeSkill, string][] = [
+      ["montar-skills", "monte as skills deste projeto"],
+      ["revisar-projeto", "revisar o projeto"],
+      ["atualizar-dependencias", "atualizar dependências"],
+      ["publicar-versao", "preparar release"],
+    ];
+    for (const [skill, pedido] of pedidos) {
+      if (tem(skill)) deps.out(`  - No seu agente, peça: "${pedido}"`);
+    }
     deps.out("  - skills-kit doctor                      # confere Python, claude e scanners");
     if (tem("avaliar-skills")) {
       deps.out("  - skills-kit eval                        # análise estática das skills (grátis)");
       deps.out("  - skills-kit eval casos                  # escreve evals.toml de cada skill (usa o claude)");
       deps.out("  - skills-kit eval completo --propor      # mede e propõe correções (usa o claude)");
-      deps.out("  No GitHub: crie o segredo ANTHROPIC_API_KEY para a avaliação semanal com o modelo.");
+      if (!naHome) deps.out("  No GitHub: crie o segredo ANTHROPIC_API_KEY para a avaliação semanal com o modelo.");
     }
     if (tem("auditoria-seguranca")) deps.out("  - skills-kit seguranca                   # varredura de segurança OWASP");
+    if (tem("revisar-harness")) deps.out("  - skills-kit harness                     # inventário do harness (só lê)");
   }
   return 0;
+}
+
+/** Um aviso por cópia instalada que não tem carimbo ou é mais antiga que o pacote. */
+function skillsDesatualizadas(raiz: string, versao: string): string[] {
+  return SKILLS.flatMap((skill) =>
+    instaladaEm(raiz, skill).flatMap((pasta) => {
+      const instalada = versaoInstalada(raiz, pasta, skill);
+      if (instalada && !maisAntiga(instalada, versao)) return [];
+      const motivo = instalada ? `versão ${instalada}, o pacote é ${versao}` : "sem carimbo de versão";
+      return [`! ${pasta}/${skill}: ${motivo}; rode "skills-kit update"`];
+    }),
+  );
+}
+
+/** Sem pasta nos argumentos, acrescenta o topo do git (no início, para não virar o valor de uma opção). */
+function comRaiz(args: string[], raiz: string): string[] {
+  const { positionals } = parseArgs({
+    args,
+    strict: false,
+    allowPositionals: true,
+    options: { home: { type: "string" }, saida: { type: "string" }, "falhar-em": { type: "string" } },
+  });
+  return positionals.length ? args : [raiz, ...args];
 }
 
 function doctor(deps: Deps): number {
@@ -143,6 +197,7 @@ function doctor(deps: Deps): number {
     linhas.push([nome, ok, ok ? "ok" : dica]);
   }
   for (const [nome, ok, detalhe] of linhas) deps.out(`${ok ? "✓" : "✗"} ${nome.padEnd(13)} ${detalhe}`);
+  for (const aviso of skillsDesatualizadas(raizGit(deps.cwd), deps.versao())) deps.out(aviso);
   return py ? 0 : 1;
 }
 
@@ -164,6 +219,11 @@ export function run(argv: string[], deps: Deps): number {
     case "seguranca": {
       const raiz = raizGit(deps.cwd);
       return rodarScript(script(raiz, "auditoria-seguranca", "varrer.py"), resto, deps.cwd, spawn);
+    }
+    case "harness": {
+      const raiz = raizGit(deps.cwd);
+      const inventario = script(raiz, "revisar-harness", "inventario.py");
+      return rodarScript(inventario, comRaiz(resto, raiz), deps.cwd, spawn);
     }
     case "doctor":
       return doctor(deps);

@@ -1,6 +1,6 @@
 {
   "name": "@alexfgregio/skills-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Instala em qualquer projeto a avaliação automática das skills do Claude Code (evals, relatório e propostas de correção) e uma auditoria de segurança OWASP Top 10:2025 (skill + scanners + CI).",
   "license": "Apache-2.0",
   "type": "module",

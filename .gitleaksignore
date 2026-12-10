@@ -1,0 +1,4 @@
+# Falsos positivos do gitleaks: valores de teste fictícios que ficaram em commits antigos.
+# Os commits não são reescritos, então a varredura do histórico continuaria achando estes trechos.
+ff7a156437046fe9ee7c602500a072154cc89e36:tests/test_inventario.py:generic-api-key:94
+aa8d23fca60aa072976261d25ff2d8a003638503:tests/test_varrer.py:generic-api-key:32
