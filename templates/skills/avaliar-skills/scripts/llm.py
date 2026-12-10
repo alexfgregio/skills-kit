@@ -16,8 +16,12 @@ proposta com os mesmos casos antes de recomendá-la) e ``gerar_casos`` escreve u
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
+import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -26,9 +30,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import estatico
+
 ARQUIVO_CASOS = "evals.toml"
 FERRAMENTAS_LEITURA = "Read,Grep,Glob"
 MAX_FERRAMENTAS_ANTES_DA_SKILL = 3
+CAUDA_STDERR = 2000
+NAO_ENCONTRADO = "comando `claude` não encontrado no PATH"
 
 INSTRUCAO_TAREFA = (
     "\n\nNão edite arquivos nem rode comandos. Leia o que precisar e responda com o plano concreto e "
@@ -81,6 +89,11 @@ class ResultadoGatilho:
     escolhida: str | None
     execucao: Execucao
 
+    @property
+    def inconclusivo(self) -> bool:
+        """A execução falhou antes de decidir: não é acerto nem falha da skill."""
+        return self.execucao.erro is not None
+
 
 @dataclass
 class ResultadoTarefa:
@@ -132,12 +145,16 @@ def carregar_casos(pasta_skills: Path, skill: str) -> tuple[list[CasoGatilho], l
 
 
 def _comando(
-    pedido: str, *, modelo: str, ferramentas: str, orcamento: float, sistema: str | None
+    executavel: str, *, modelo: str, ferramentas: str, orcamento: float, arquivo_sistema: Path | None
 ) -> list[str]:
+    """Linha de comando sem textos livres: o pedido vai por stdin e o prompt de sistema por arquivo.
+
+    No Windows o ``claude`` do npm é um ``claude.cmd``: o ``cmd.exe`` corta a linha em 8191 caracteres,
+    perde o que vem depois de uma quebra de linha e interpreta ``%``, ``&`` e afins.
+    """
     cmd = [
-        "claude",
+        executavel,
         "-p",
-        pedido,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -149,9 +166,25 @@ def _comando(
         "--max-budget-usd",
         f"{orcamento:.2f}",
     ]
-    if sistema:
-        cmd += ["--append-system-prompt", sistema]
+    if arquivo_sistema:
+        cmd += ["--append-system-prompt-file", str(arquivo_sistema)]
     return cmd
+
+
+def _matar(proc: subprocess.Popen[str]) -> None:
+    """Encerra o processo; no Windows, a árvore toda (um ``.cmd`` deixa o node vivo segurando o pipe)."""
+    if sys.platform == "win32":
+        # Caminho completo: por nome, um ``taskkill.exe`` no diretório atual seria executado.
+        taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    proc.kill()
+
+
+def _cauda(arquivo: Path) -> str:
+    """Final do ``stderr`` guardado em disco."""
+    with arquivo.open("rb") as f:
+        f.seek(max(0, f.seek(0, os.SEEK_END) - CAUDA_STDERR))
+        return f.read().decode("utf-8", errors="replace").strip()
 
 
 def rodar_claude(
@@ -165,65 +198,124 @@ def rodar_claude(
     parar: Callable[[Execucao], bool] | None = None,
     timeout_s: int = 600,
 ) -> Execucao:
-    """Roda ``claude -p`` lendo o ``stream-json``; ``parar`` encerra cedo quando devolve ``True``."""
+    """Roda ``claude -p`` lendo o ``stream-json``; ``parar`` encerra cedo quando devolve ``True``.
+
+    ``Execucao.erro`` fica preenchido se a execução falhou; encerrar cedo por ``parar`` não é falha.
+    """
     ex = Execucao()
     inicio = time.monotonic()
-    cmd = _comando(pedido, modelo=modelo, ferramentas=ferramentas, orcamento=orcamento, sistema=sistema)
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except FileNotFoundError:
-        ex.erro = "comando `claude` não encontrado no PATH"
+    claude = estatico.executavel("claude")
+    if claude is None:
+        ex.erro = NAO_ENCONTRADO
         return ex
+    # Entrada e stderr em arquivos: não há pipe para encher e travar o processo.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as pasta:
+        entrada = Path(pasta) / "pedido.txt"
+        saida_erro = Path(pasta) / "stderr.log"
+        entrada.write_text(pedido, encoding="utf-8", newline="")
+        arquivo_sistema = None
+        if sistema:
+            arquivo_sistema = Path(pasta) / "sistema.md"
+            arquivo_sistema.write_text(sistema, encoding="utf-8", newline="")
+        cmd = _comando(
+            claude,
+            modelo=modelo,
+            ferramentas=ferramentas,
+            orcamento=orcamento,
+            arquivo_sistema=arquivo_sistema,
+        )
+        with entrada.open("rb") as stdin, saida_erro.open("wb") as stderr:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=root,
+                    env=estatico.ambiente(),
+                    stdin=stdin,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except FileNotFoundError:
+                ex.erro = NAO_ENCONTRADO
+                return ex
+            _ler_eventos(proc, ex, parar=parar, timeout_s=timeout_s)
+        if ex.erro and (cauda := _cauda(saida_erro)):
+            ex.erro += f"; stderr: {cauda}"
+    ex.duracao_s = round(time.monotonic() - inicio, 1)
+    return ex
+
+
+def _ler_eventos(
+    proc: subprocess.Popen[str],
+    ex: Execucao,
+    *,
+    parar: Callable[[Execucao], bool] | None,
+    timeout_s: int,
+) -> None:
+    """Preenche ``ex`` com os eventos do processo até ele terminar, ``parar`` ou o tempo esgotar."""
     assert proc.stdout is not None
     textos: list[str] = []
-    encerrado_cedo = False
-    for linha in proc.stdout:
-        if time.monotonic() - inicio > timeout_s:
-            ex.erro = f"tempo esgotado ({timeout_s}s)"
-            proc.kill()
-            break
-        try:
-            evento: dict[str, Any] = json.loads(linha)
-        except json.JSONDecodeError:
-            continue
-        tipo = evento.get("type")
-        if tipo == "assistant":
-            mensagem = evento.get("message", {})
-            for bloco in mensagem.get("content", []):
-                if bloco.get("type") == "text":
-                    textos.append(bloco.get("text", ""))
-                elif bloco.get("type") == "tool_use":
-                    nome = bloco.get("name", "")
-                    ex.ferramentas.append(nome)
-                    if nome == "Skill":
-                        ex.skills_acionadas.append(str(bloco.get("input", {}).get("skill", "")))
-            ex.tokens_saida += int(mensagem.get("usage", {}).get("output_tokens", 0) or 0)
-            if parar and parar(ex):
-                encerrado_cedo = True
-                proc.kill()
-                break
-        elif tipo == "result":
-            ex.custo_usd = float(evento.get("total_cost_usd") or 0.0)
-            ex.turnos = int(evento.get("num_turns") or 0)
-            if evento.get("result"):
-                textos = [str(evento["result"])]
-            if evento.get("is_error") and evento.get("subtype") != "success":
-                ex.erro = str(evento.get("subtype"))
-    proc.wait()
+    encerrado_cedo = terminou = False
+    esgotado = threading.Event()
+
+    def esgotar() -> None:
+        esgotado.set()
+        _matar(proc)
+
+    # Um timer, e não uma checagem por linha: o processo pode travar sem escrever nada.
+    relogio = threading.Timer(timeout_s, esgotar)
+    relogio.start()
+    try:
+        for linha in proc.stdout:
+            try:
+                evento: dict[str, Any] = json.loads(linha)
+            except json.JSONDecodeError:
+                continue
+            tipo = evento.get("type")
+            if tipo == "assistant":
+                mensagem = evento.get("message", {})
+                for bloco in mensagem.get("content", []):
+                    if bloco.get("type") == "text":
+                        textos.append(bloco.get("text", ""))
+                    elif bloco.get("type") == "tool_use":
+                        nome = bloco.get("name", "")
+                        ex.ferramentas.append(nome)
+                        if nome == "Skill":
+                            ex.skills_acionadas.append(str(bloco.get("input", {}).get("skill", "")))
+                ex.tokens_saida += int(mensagem.get("usage", {}).get("output_tokens", 0) or 0)
+                if parar and parar(ex):
+                    encerrado_cedo = True
+                    _matar(proc)
+                    break
+            elif tipo == "result":
+                terminou = True
+                ex.custo_usd = float(evento.get("total_cost_usd") or 0.0)
+                ex.turnos = int(evento.get("num_turns") or 0)
+                if evento.get("result"):
+                    textos = [str(evento["result"])]
+                subtipo = str(evento.get("subtype") or "success")
+                # Falha de autenticação vem como ``is_error`` com subtipo ``success``.
+                if evento.get("is_error") or subtipo != "success":
+                    detalhe = str(evento.get("result") or "erro")[:500]
+                    ex.erro = detalhe if subtipo == "success" else subtipo
+        proc.wait()
+    finally:
+        relogio.cancel()
+        if proc.poll() is None:
+            _matar(proc)
+        proc.stdout.close()
     ex.texto = "\n".join(textos).strip()
-    ex.duracao_s = round(time.monotonic() - inicio, 1)
-    if not encerrado_cedo and proc.returncode not in (0, None) and not ex.erro and not ex.texto:
+    if encerrado_cedo or terminou:
+        if terminou and proc.returncode != 0 and not ex.erro and not ex.texto:
+            ex.erro = f"claude saiu com {proc.returncode}"
+    elif esgotado.is_set():
+        ex.erro = f"tempo esgotado ({timeout_s}s)"
+    elif proc.returncode != 0:
         ex.erro = f"claude saiu com {proc.returncode}"
-    return ex
+    else:
+        ex.erro = "claude terminou sem resultado"
 
 
 def _nome_curto(skill: str) -> str:
@@ -245,9 +337,12 @@ def avaliar_gatilho(caso: CasoGatilho, *, root: Path, modelo: str) -> ResultadoG
         parar=decidiu,
         timeout_s=240,
     )
+    if decidiu(ex):
+        ex.erro = None  # orçamento ou tempo estourado depois da decisão não a invalida
     escolhida = _nome_curto(ex.skills_acionadas[0]) if ex.skills_acionadas else None
     acionou = escolhida == caso.skill
-    return ResultadoGatilho(caso, acionou, acionou == caso.espera, escolhida, ex)
+    acertou = ex.erro is None and acionou == caso.espera
+    return ResultadoGatilho(caso, acionou, acertou, escolhida, ex)
 
 
 def corrigir(caso: CasoTarefa, texto: str) -> tuple[list[str], list[str]]:

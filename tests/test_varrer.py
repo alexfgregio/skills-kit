@@ -1,6 +1,8 @@
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -287,3 +289,75 @@ def test_detalhe_do_erro_sai_mascarado(tmp_path: Path, monkeypatch: pytest.Monke
     assert execucao["status"] == "erro" and len(execucao["detalhe"]) <= 150
     for texto in (texto_json, (saida / "achados.md").read_text(encoding="utf-8")):
         assert aws[:5] not in texto
+
+
+SO_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="busca no diretório atual é do Windows")
+
+
+@pytest.fixture
+def _busca_no_diretorio_atual(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Estado padrão do Windows, mesmo que o ambiente de quem testa já desligue a busca."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+
+
+def _cmd(pasta: Path, nome: str, corpo: str) -> Path:
+    pasta.mkdir(parents=True, exist_ok=True)
+    arquivo = pasta / f"{nome}.cmd"
+    arquivo.write_text(f"@{corpo}\n", encoding="utf-8")
+    return arquivo
+
+
+@SO_WINDOWS
+@pytest.mark.usefixtures("_busca_no_diretorio_atual")
+@pytest.mark.parametrize("entrada", [None, "."])
+def test_localizar_ignora_o_diretorio_atual(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entrada: str | None
+) -> None:
+    for nome in ("semgrep", "uvx", "npx", "git"):
+        _cmd(tmp_path, nome, "echo plantado")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", entrada or str(tmp_path / "vazia"))
+    assert varrer.localizar("semgrep", via_uvx="semgrep", via_npx="semgrep") is None
+    assert varrer.executavel("git") is None
+
+
+@SO_WINDOWS
+@pytest.mark.usefixtures("_busca_no_diretorio_atual")
+def test_localizar_usa_o_do_path_mesmo_dentro_do_projeto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cmd(tmp_path, "uvx", "echo plantado")
+    uvx = _cmd(tmp_path / ".venv/Scripts", "uvx", "echo do venv")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(uvx.parent))
+    cmd = varrer.localizar("semgrep", via_uvx="semgrep")
+    assert cmd and os.path.normcase(cmd[0]) == os.path.normcase(uvx)
+
+
+@SO_WINDOWS
+@pytest.mark.usefixtures("_busca_no_diretorio_atual")
+def test_rodar_nao_deixa_wrapper_buscar_no_repositorio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    _cmd(repo, "ajudante", "echo plantado")
+    wrapper = _cmd(tmp_path / "bin", "ferramenta", "call ajudante")
+    _cmd(tmp_path / "bin", "ajudante", "echo legitimo")
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}")
+    _, saida, _ = varrer.rodar([str(wrapper)], repo, 30)
+    assert "legitimo" in saida and "plantado" not in saida
+
+
+def test_git_da_varredura_e_chamado_por_caminho_absoluto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chamados: list[str] = []
+
+    def run_falso(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        chamados.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 128, "", "")
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(subprocess, "run", run_falso)
+    varrer.listar_arquivos(tmp_path)
+    assert chamados and all(os.path.isabs(c) for c in chamados)

@@ -224,22 +224,54 @@ def _cwe_num(valor: Any) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def executavel(nome: str) -> str | None:
+    """Caminho do programa no PATH, sem procurar no diretório atual.
+
+    O repositório analisado não é confiável, e no Windows o ``shutil.which`` e o ``CreateProcess`` olham o
+    diretório atual antes do PATH. Aqui só valem as entradas absolutas do PATH; uma pasta do projeto que o
+    usuário pôs nele (um venv, por exemplo) é escolha dele e continua valendo. Fora do Windows, ``which``.
+    """
+    if sys.platform != "win32":
+        return shutil.which(nome)
+    extensoes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+    for pasta in os.environ.get("PATH", "").split(os.pathsep):
+        pasta = pasta.strip('"')
+        if not os.path.isabs(pasta):
+            continue
+        for extensao in filter(None, extensoes):
+            arquivo = os.path.join(pasta, nome + extensao)
+            if os.path.isfile(arquivo):
+                return arquivo
+    return None
+
+
+def ambiente() -> dict[str, str] | None:
+    """Ambiente dos subprocessos (``None`` herda o atual).
+
+    No Windows, um ``.cmd`` como o do npm chama ``node`` por nome e o ``cmd.exe`` procuraria primeiro no
+    diretório atual, que é o repositório analisado; a variável desliga essa busca.
+    """
+    if sys.platform != "win32":
+        return None
+    return {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
+
+
 def localizar(nome: str, *, via_uvx: str | None = None, via_npx: str | None = None) -> list[str] | None:
     """Comando para rodar a ferramenta: binário no PATH, ``uvx`` ou ``npx``; ``None`` se não houver."""
-    caminho = shutil.which(nome)
+    caminho = executavel(nome)
     if caminho:
         return [caminho]
-    if via_uvx and shutil.which("uvx"):
-        return [shutil.which("uvx") or "uvx", "--python", "3.12", via_uvx]
-    if via_npx and shutil.which("npx"):
-        return [shutil.which("npx") or "npx", "--yes", via_npx]
+    if via_uvx and (uvx := executavel("uvx")):
+        return [uvx, "--python", "3.12", via_uvx]
+    if via_npx and (npx := executavel("npx")):
+        return [npx, "--yes", via_npx]
     return None
 
 
 def rodar(cmd: list[str], raiz: Path, tempo: int) -> tuple[int, str, str]:
     """Roda um comando e devolve (código, stdout, stderr)."""
     proc = subprocess.run(
-        cmd, cwd=raiz, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cmd, cwd=raiz, env=ambiente(), capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=tempo, stdin=subprocess.DEVNULL,
     )
     return proc.returncode, proc.stdout, proc.stderr
@@ -291,8 +323,11 @@ def _rel(raiz: Path, caminho: str) -> str:
 
 
 def _git_ls(raiz: Path, *opcoes: str) -> list[str] | None:
+    git = executavel("git")
+    if git is None:
+        return None
     r = subprocess.run(
-        ["git", "ls-files", *opcoes], cwd=raiz, capture_output=True,
+        [git, "ls-files", *opcoes], cwd=raiz, capture_output=True,
         text=True, encoding="utf-8", errors="replace",
     )
     return r.stdout.splitlines() if r.returncode == 0 else None
@@ -311,7 +346,7 @@ def _ignorado(raiz: Path, arquivo: str, ignoradas: set[str]) -> bool:
 
 def listar_arquivos(raiz: Path) -> list[str]:
     """Arquivos do projeto (``git ls-files`` respeita o .gitignore; senão, percorre o disco)."""
-    if (raiz / ".git").exists() and shutil.which("git"):
+    if (raiz / ".git").exists():
         versionados = _git_ls(raiz, "-c")
         soltos = _git_ls(raiz, "-o", "--exclude-standard")
         if versionados is not None and soltos is not None:
