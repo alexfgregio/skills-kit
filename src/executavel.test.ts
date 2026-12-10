@@ -30,7 +30,7 @@ function plantar(pasta: string, nome: string, codigo = 0): string {
   const arquivo = join(pasta, WINDOWS ? `${nome}.cmd` : nome);
   const corpo = WINDOWS
     ? `@echo off\r\necho %*> "%~dp0${nome}.args"\r\nexit /b ${codigo}\r\n`
-    : `#!/bin/sh\necho "$@" > "$(dirname "$0")/${nome}.args"\nexit ${codigo}\n`;
+    : `#!/bin/sh\necho "$@" > "\${0%/*}/${nome}.args"\nexit ${codigo}\n`;
   writeFileSync(arquivo, corpo);
   chmodSync(arquivo, 0o755);
   return arquivo;
