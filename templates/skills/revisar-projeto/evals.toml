@@ -1,0 +1,25 @@
+[[gatilho]]
+pedido = "Dá uma geral neste repositório e me diz como está a saúde do projeto."
+espera = true
+
+[[gatilho]]
+pedido = "Estou começando um projeto do zero, a pasta só tem um README. O que preciso montar primeiro?"
+espera = true
+
+[[gatilho]]
+pedido = "Faz uma auditoria de segurança do projeto com base no OWASP Top 10."
+espera = false
+
+[[tarefa]]
+id = "plano-de-diagnostico"
+pedido = "Quero um diagnóstico do projeto. Como você faria?"
+deve_conter = [
+  'skills-kit eval',
+  'skills-kit seguranca',
+  'testes',
+  'depend[êe]ncias',
+  'd[íi]vida t[ée]cnica',
+  'arquivo:linha|evid[êe]ncia',
+  'cobertura',
+  'plano de a[çc][ãa]o|prioriz',
+]
