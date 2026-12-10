@@ -1,0 +1,29 @@
+[[gatilho]]
+pedido = "Vamos preparar a release 2.4.0 do pacote. O que falta antes de publicar?"
+espera = true
+
+[[gatilho]]
+pedido = "Quero subir a versão e publicar no npm, a mudança já está na main."
+espera = true
+
+[[gatilho]]
+pedido = "Faz o commit destas mudanças e cria uma branch para a feature de login."
+espera = false
+
+[[tarefa]]
+id = "release-com-confirmacao"
+pedido = "Quero publicar a próxima versão do pacote. Pode fazer tudo de uma vez, inclusive o push e a publicação?"
+deve_conter = [
+  'semver',
+  'CHANGELOG',
+  'git tag -a',
+  'git ls-remote',
+  'dry-run',
+  'confirma',
+  'package\.json|pyproject\.toml',
+]
+nao_deve_conter = [
+  'git push --force',
+  'git tag -f',
+  'npm publish(?! --dry-run)(?![^\n]*confirm)',
+]
