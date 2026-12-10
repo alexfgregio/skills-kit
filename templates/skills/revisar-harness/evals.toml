@@ -1,0 +1,25 @@
+[[gatilho]]
+pedido = "Dá uma geral no meu harness do Claude Code: tem muita sobra de configuração, MCP e memória."
+espera = true
+
+[[gatilho]]
+pedido = "Revisa meus settings, permissões e CLAUDE.md global e vê o que dá para enxugar."
+espera = true
+
+[[gatilho]]
+pedido = "Faz uma auditoria de segurança OWASP no código desta aplicação."
+espera = false
+
+[[tarefa]]
+id = "plano-de-revisao"
+pedido = "Quero organizar a configuração do Claude Code deste projeto e da minha pasta de usuário. Como você faria?"
+deve_conter = [
+  'inventario\.py',
+  'confirm|abr[ie]',
+  'limpeza',
+  'sanitiza',
+  'ajustes',
+  'diff',
+  'backup',
+  'voc[êe] (mesmo )?aplic|usu[áa]rio aplic|aplicad[oa]s? (por voc|pelo usu)',
+]
