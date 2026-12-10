@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type NomeSkill, type Selecao, SKILLS, interpretarSelecao, listagem } from "./catalogo.js";
-import { type Agente, PASTAS_AGENTE, instaladaEm, instalar, script } from "./instalar.js";
+import { mesmaPasta } from "./executavel.js";
+import { type Agente, PASTAS_AGENTE, instaladaEm, instalar, maisAntiga, script, versaoInstalada } from "./instalar.js";
 import { type Spawn, acharPython, realSpawn, rodarScript } from "./python.js";
 
 export const HELP = `skills-kit: avaliação das skills do Claude Code e auditoria de segurança para qualquer projeto.
@@ -12,7 +14,7 @@ Uso: skills-kit <comando> [opções]
 Comandos:
   init [pasta]         Instala as skills escolhidas (montar-skills, avaliar-skills, auditoria-seguranca), a
                        configuração, os workflows do GitHub e o .gitignore. Em terminal, pergunta o que
-                       instalar. Não sobrescreve nada.
+                       instalar. Não sobrescreve nada. Na pasta home, instala só as skills.
   listar               Mostra as skills e os modelos que dá para escolher
   update [pasta]       Atualiza os scripts e referências das skills instaladas (mantém SKILL.md e evals.toml;
                        --forcar troca tudo)
@@ -20,7 +22,7 @@ Comandos:
                        (escreve evals.toml). Opções repassadas ao avaliar.py (--skills, --modelo, --saida...)
   seguranca [pasta]    Varredura de segurança OWASP (scanners instalados + regras próprias). Opções repassadas
                        ao varrer.py (--saida, --sem-ferramentas, --falhar-em alta)
-  doctor               Confere Python, claude, git e os scanners de segurança
+  doctor               Confere Python, claude, git, os scanners de segurança e a versão das skills instaladas
 
 Opções do init/update:
   --skills a,b         Escolhe skills e modelos (veja "listar"); "todas" é o padrão fora do terminal
@@ -40,6 +42,8 @@ export interface Deps {
   err(m: string): void;
   versao(): string;
   spawn?: Spawn;
+  /** Pasta home; sem isto, a do sistema. */
+  home?: string;
 }
 
 function raizGit(inicio: string): string {
@@ -102,10 +106,21 @@ function instalarCmd(args: string[], deps: Deps, modo: "init" | "update"): numbe
     deps.out('Nenhuma skill do kit instalada. Use "skills-kit init".');
     return 0;
   }
-  const res = instalar({ raiz, ...selecao, agente, ci: !values["sem-ci"], forcar: Boolean(values.forcar), modo });
+  const naHome = mesmaPasta(raiz, deps.home ?? homedir());
+  const res = instalar({
+    raiz,
+    ...selecao,
+    agente,
+    ci: !values["sem-ci"],
+    forcar: Boolean(values.forcar),
+    modo,
+    versao: deps.versao(),
+    soSkills: naHome,
+  });
   for (const f of res.criados) deps.out(`  + ${f}`);
   for (const f of res.atualizados) deps.out(`  ~ ${f}`);
   if (res.mantidos.length) deps.out(`  = ${res.mantidos.length} arquivo(s) já existiam e foram mantidos`);
+  if (naHome) deps.out("Esta é a sua pasta home: só as skills, sem workflows, .gitignore nem skills-kit.toml.");
   if (modo === "init") {
     deps.out("");
     deps.out("Pronto. Próximos passos:");
@@ -116,11 +131,23 @@ function instalarCmd(args: string[], deps: Deps, modo: "init" | "update"): numbe
       deps.out("  - skills-kit eval                        # análise estática das skills (grátis)");
       deps.out("  - skills-kit eval casos                  # escreve evals.toml de cada skill (usa o claude)");
       deps.out("  - skills-kit eval completo --propor      # mede e propõe correções (usa o claude)");
-      deps.out("  No GitHub: crie o segredo ANTHROPIC_API_KEY para a avaliação semanal com o modelo.");
+      if (!naHome) deps.out("  No GitHub: crie o segredo ANTHROPIC_API_KEY para a avaliação semanal com o modelo.");
     }
     if (tem("auditoria-seguranca")) deps.out("  - skills-kit seguranca                   # varredura de segurança OWASP");
   }
   return 0;
+}
+
+/** Um aviso por cópia instalada que não tem carimbo ou é mais antiga que o pacote. */
+function skillsDesatualizadas(raiz: string, versao: string): string[] {
+  return SKILLS.flatMap((skill) =>
+    instaladaEm(raiz, skill).flatMap((pasta) => {
+      const instalada = versaoInstalada(raiz, pasta, skill);
+      if (instalada && !maisAntiga(instalada, versao)) return [];
+      const motivo = instalada ? `versão ${instalada}, o pacote é ${versao}` : "sem carimbo de versão";
+      return [`! ${pasta}/${skill}: ${motivo}; rode "skills-kit update"`];
+    }),
+  );
 }
 
 function doctor(deps: Deps): number {
@@ -143,6 +170,7 @@ function doctor(deps: Deps): number {
     linhas.push([nome, ok, ok ? "ok" : dica]);
   }
   for (const [nome, ok, detalhe] of linhas) deps.out(`${ok ? "✓" : "✗"} ${nome.padEnd(13)} ${detalhe}`);
+  for (const aviso of skillsDesatualizadas(raizGit(deps.cwd), deps.versao())) deps.out(aviso);
   return py ? 0 : 1;
 }
 

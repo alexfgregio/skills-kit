@@ -23,12 +23,18 @@ export type Agente = keyof typeof PASTAS_AGENTE;
 const DO_USUARIO = new Set(["SKILL.md", "evals.toml"]);
 export const ARQUIVO_CONFIG = join(".claude", "skills-kit.toml");
 export const PASTA_RELATORIOS = ".skills-kit/";
+/** Dentro de cada skill instalada: a versão do kit de que vieram os arquivos. */
+export const ARQUIVO_VERSAO = ".skills-kit-versao";
 
 export interface OpcoesInstalar {
   raiz: string;
   skills: NomeSkill[];
   ci: boolean;
   forcar: boolean;
+  /** Versão do kit, gravada em cada skill cujos arquivos ficam iguais aos do pacote. */
+  versao: string;
+  /** A raiz não é um projeto (pasta home): sem configuração, workflows nem ``.gitignore``. */
+  soSkills?: boolean;
   /** ``init`` não toca no que existe; ``update`` renova os scripts e referências. */
   modo: "init" | "update";
   /** Modelos do ``montar-skills``; sem isto, todos no ``init`` e só os já instalados no ``update``. */
@@ -65,6 +71,24 @@ export function pastaSkills(raiz: string): string {
 export function instaladaEm(raiz: string, skill: NomeSkill): string[] {
   const pastas = new Set([pastaSkills(raiz), PASTA_AGENTS]);
   return [...pastas].filter((p) => existsSync(join(raiz, p, skill, "SKILL.md")));
+}
+
+/** A versão carimbada na skill instalada, ou ``null``. */
+export function versaoInstalada(raiz: string, pasta: string, skill: NomeSkill): string | null {
+  const carimbo = join(raiz, pasta, skill, ARQUIVO_VERSAO);
+  const texto = existsSync(carimbo) ? readFileSync(carimbo, "utf8").trim() : "";
+  return /^\d+\.\d+\.\d+/.test(texto) ? texto : null;
+}
+
+/** Compara ``x.y.z``; a pré-versão (``-beta``) vem antes da final. */
+export function maisAntiga(versao: string, que: string): boolean {
+  const opts = { numeric: true };
+  const [a, preA] = versao.split(/-(.*)/);
+  const [b, preB] = que.split(/-(.*)/);
+  const base = (a as string).localeCompare(b as string, "en", opts);
+  if (base !== 0) return base < 0;
+  if (!preA || !preB) return Boolean(preA) && !preB;
+  return preA.localeCompare(preB, "en", opts) < 0;
 }
 
 /** Prefixo comum (``app-``) de pelo menos duas skills, ou vazio. */
@@ -141,20 +165,27 @@ export function instalar(opts: OpcoesInstalar): Resultado {
     const jaEm = modo === "update" ? instaladaEm(raiz, skill) : [];
     const pastas = opts.agente ? PASTAS_AGENTE[opts.agente] : jaEm.length ? jaEm : [pasta];
     for (const alvo of pastas) {
+      let emDia = true;
       for (const arquivo of arquivos(origem)) {
         const rel = relative(origem, arquivo).replaceAll("\\", "/");
         const destino = join(raiz, alvo, skill, rel);
         if (!querArquivo(rel, destino, opts)) continue;
         const sobrescrever = forcar || (modo === "update" && !DO_USUARIO.has(rel));
-        copiar(conteudoPara(arquivo, alvo), destino, sobrescrever, raiz, res);
+        const conteudo = conteudoPara(arquivo, alvo);
+        copiar(conteudo, destino, sobrescrever, raiz, res);
+        if (!DO_USUARIO.has(rel) && !conteudo.equals(readFileSync(destino))) emDia = false;
       }
+      // Uma cópia antiga que o ``init`` manteve não ganha o carimbo da versão nova.
+      if (emDia) copiar(Buffer.from(`${opts.versao}\n`), join(raiz, alvo, skill, ARQUIVO_VERSAO), true, raiz, res);
     }
     const wf = WORKFLOWS[skill];
-    if (opts.ci && wf) {
+    if (opts.ci && wf && !opts.soSkills) {
       const modelo = readFileSync(join(TEMPLATES, "workflows", wf));
       copiar(modelo, join(raiz, ".github", "workflows", wf), forcar, raiz, res);
     }
   }
+
+  if (opts.soSkills) return res;
 
   const cfg = join(raiz, ARQUIVO_CONFIG);
   if (!existsSync(cfg) && opts.skills.includes("avaliar-skills")) {

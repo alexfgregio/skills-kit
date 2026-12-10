@@ -12,7 +12,7 @@ let dir: string;
 let saida: string[];
 
 function deps(extra: Partial<Deps> = {}): Deps {
-  return { cwd: dir, out: (m) => saida.push(m), err: (m) => saida.push(m), versao: () => "9.9.9", ...extra };
+  return { cwd: dir, out: (m) => saida.push(m), err: (m) => saida.push(m), versao: () => "9.9.9", home: join(dir, "outra-casa"), ...extra };
 }
 
 beforeEach(() => {
@@ -145,12 +145,12 @@ describe("escolha de skills", () => {
 
 describe("update", () => {
   it("renova os scripts e mantém o SKILL.md e o evals.toml do usuário", () => {
-    instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, modo: "init" });
+    instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, versao: "9.9.9", modo: "init" });
     const md = join(dir, ".claude/skills/avaliar-skills/SKILL.md");
     const py = join(dir, ".claude/skills/avaliar-skills/scripts/avaliar.py");
     writeFileSync(md, "editado");
     writeFileSync(py, "velho");
-    const res = instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, modo: "update" });
+    const res = instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, versao: "9.9.9", modo: "update" });
     expect(readFileSync(md, "utf8")).toBe("editado");
     expect(readFileSync(py, "utf8")).not.toBe("velho");
     expect(res.atualizados).toContain(".claude/skills/avaliar-skills/scripts/avaliar.py");
@@ -159,7 +159,7 @@ describe("update", () => {
 
 describe("eval e seguranca", () => {
   it("rodam o script instalado repassando os argumentos", () => {
-    instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, modo: "init" });
+    instalar({ raiz: dir, skills: ["avaliar-skills"], ci: false, forcar: false, versao: "9.9.9", modo: "init" });
     const chamadas: string[][] = [];
     const spawn: Spawn = (cmd, args) => {
       chamadas.push([cmd, ...args]);
@@ -215,5 +215,57 @@ describe("diversos", () => {
     const texto = saida.join("\n");
     expect(texto).toContain("✓ git");
     expect(texto).toContain("✗ Python 3.11+");
+  });
+});
+
+describe("versão instalada", () => {
+  const carimbo = (pasta = ".claude/skills") => join(dir, pasta, "auditoria-seguranca/.skills-kit-versao");
+  const versao = (v: string) => deps({ versao: () => v, spawn: () => 0 });
+  const doctor = (v: string) => {
+    saida = [];
+    run(["doctor"], versao(v));
+    return saida.join("\n");
+  };
+
+  it("init carimba cada skill e o update renova o carimbo", () => {
+    run(["init", "--so", "seguranca", "--agente", "todos"], versao("1.0.0"));
+    for (const pasta of [".claude/skills", ".agents/skills"]) {
+      expect(readFileSync(carimbo(pasta), "utf8").trim()).toBe("1.0.0");
+    }
+    run(["update"], versao("1.1.0"));
+    for (const pasta of [".claude/skills", ".agents/skills"]) {
+      expect(readFileSync(carimbo(pasta), "utf8").trim()).toBe("1.1.0");
+    }
+  });
+
+  it("init não carimba a versão nova em cima de uma cópia antiga que ele manteve", () => {
+    run(["init", "--so", "seguranca"], versao("1.0.0"));
+    writeFileSync(join(dir, ".claude/skills/auditoria-seguranca/scripts/varrer.py"), "antigo");
+    run(["init", "--so", "seguranca"], versao("2.0.0"));
+    expect(readFileSync(carimbo(), "utf8").trim()).toBe("1.0.0");
+  });
+
+  it("doctor avisa cópia antiga ou sem carimbo, e cala quando está em dia", () => {
+    run(["init", "--so", "seguranca"], versao("1.9.0"));
+    expect(doctor("1.9.0")).not.toContain("skills-kit update");
+    expect(doctor("1.8.0")).not.toContain("skills-kit update");
+    expect(doctor("1.10.0")).toMatch(/auditoria-seguranca.*1\.9\.0.*1\.10\.0.*skills-kit update/);
+    expect(doctor("1.9.0-beta.1")).not.toContain("skills-kit update");
+    rmSync(carimbo());
+    expect(doctor("1.9.0")).toMatch(/auditoria-seguranca.*sem carimbo.*skills-kit update/);
+  });
+});
+
+describe("pasta home", () => {
+  it.each(["init", "update"])("%s na home instala só as skills e avisa em uma linha", (comando) => {
+    mkdirSync(join(dir, ".claude/skills/auditoria-seguranca"), { recursive: true });
+    writeFileSync(join(dir, ".claude/skills/auditoria-seguranca/SKILL.md"), "x");
+    expect(run([comando], deps({ home: dir }))).toBe(0);
+    expect(existsSync(join(dir, ".claude/skills/auditoria-seguranca/scripts/varrer.py"))).toBe(true);
+    for (const f of [".gitignore", ".github", ".claude/skills-kit.toml"]) {
+      expect(existsSync(join(dir, f)), f).toBe(false);
+    }
+    expect(saida.filter((l) => l.includes("pasta home"))).toHaveLength(1);
+    expect(saida.join("\n")).not.toContain("ANTHROPIC_API_KEY");
   });
 });
