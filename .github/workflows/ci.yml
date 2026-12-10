@@ -46,6 +46,7 @@ jobs:
           test -f .claude/skills/montar-skills/references/modelos/git.md
           test -f .claude/skills/avaliar-skills/SKILL.md
           test -f .claude/skills/auditoria-seguranca/scripts/varrer.py
+          test -f .claude/skills/revisar-harness/scripts/inventario.py
           npx skills-kit --version
 
   python:

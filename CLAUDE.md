@@ -5,8 +5,8 @@ e uma auditoria de segurança OWASP, com workflows de CI. Veja `README.md`.
 
 ## Layout
 
-- `src/`: CLI em TypeScript (`init`, `eval`, `seguranca`, `doctor`), publicada no npm como `dist/`.
-- `templates/skills/`: skills copiadas para o projeto do usuário (montar-skills, avaliar-skills, auditoria-seguranca).
+- `src/`: CLI em TypeScript (`init`, `update`, `listar`, `eval`, `seguranca`, `doctor`, `harness`), publicada no npm como `dist/`.
+- `templates/skills/`: skills do kit (montar-skills, avaliar-skills, auditoria-seguranca, revisar-harness, revisar-projeto, atualizar-dependencias, publicar-versao). Registradas em `src/catalogo.ts`.
 - `templates/workflows/`: workflows do GitHub Actions copiados para o projeto do usuário.
 - `tests/`: testes Python (pytest) dos scripts dos templates.
 - `scripts/`: utilitários de manutenção (ex.: `fixar_actions.py`).

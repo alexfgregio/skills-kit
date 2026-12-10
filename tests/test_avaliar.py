@@ -151,7 +151,8 @@ def test_evals_dos_modelos_sao_validos() -> None:
 def test_skills_dos_modelos_sem_erro_estatico(tmp_path: Path) -> None:
     cfg = estatico.Config(pasta_skills="templates/skills")
     todas = estatico.listar_skills(RAIZ, cfg)
-    assert {s.nome for s in todas} == {"avaliar-skills", "auditoria-seguranca", "montar-skills"}
+    pastas = {p.name for p in (RAIZ / "templates/skills").iterdir() if p.is_dir()}
+    assert pastas and {s.nome for s in todas} == pastas
     for s in todas:
         m = estatico.avaliar_skill(RAIZ, s, todas, cfg=cfg, checar_simbolos=False)
         assert [a for a in m.achados if a.gravidade == "erro"] == [], s.nome
