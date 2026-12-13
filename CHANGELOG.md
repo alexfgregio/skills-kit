@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — não publicada
+
+### Corrigido
+
+- Segurança: o `varrer.py` instalado no projeto não se acusa mais com dois achados altos falsos.
+
 ## 0.2.0 — não publicada
 
 ### Adicionado
