@@ -1,0 +1,24 @@
+[[gatilho]]
+pedido = "As pastas deste projeto viraram uma bagunça. Monta uma estrutura melhor e me ajuda a reorganizar os arquivos."
+espera = true
+
+[[gatilho]]
+pedido = "Onde eu devo colocar o cliente de e-mail novo? Quero definir a organização de pastas do projeto."
+espera = true
+
+[[gatilho]]
+pedido = "Simplifica esta função, ela tem if demais."
+espera = false
+
+[[tarefa]]
+id = "plano-de-reorganizacao"
+pedido = "Quero reorganizar as pastas e arquivos deste projeto. Como você faria?"
+deve_conter = [
+  'estrutura\.py',
+  'mapea',
+  'aval|aprov',
+  'plano',
+  'git mv|hist[óo]rico',
+  'refer[êe]ncia|imports?',
+  'testes?',
+]
