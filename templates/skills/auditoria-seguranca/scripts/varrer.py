@@ -109,7 +109,7 @@ RE_CHAVE_PRIVADA = re.compile(
     r"(-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\[rn]|\s)*)([^\s\\\"'`-][\s\S]*)"
 )
 # Mensagem do B105/B106/B107: o valor vai até a última aspa, mesmo que contenha aspas.
-RE_SENHA_BANDIT = re.compile(r"(Possible hardcoded password: ')(.*)(?=')")
+RE_SENHA_BANDIT = re.compile(r"(Possible hardcoded password: ')(.*)(?=')")  # seguranca:ignorar regex da própria varredura, não é senha
 # ``nome = valor`` em que o nome indica segredo; o valor vem entre aspas (grupos 2 e 3) ou solto (4 e 5).
 RE_ATRIBUICAO = re.compile(
     r"""(?i)(?<![\w.-])"""
@@ -450,7 +450,7 @@ REGRAS: list[Regra] = [
     ("xss-html-cru", r"dangerouslySetInnerHTML|\.innerHTML\s*=|v-html=|\{\{\{|\|\s*safe\b|mark_safe\(|html_safe",
      "media", 79, "A05", "HTML inserido sem escape",
      "Renderize como texto ou sanitize (ex.: DOMPurify) antes de inserir.", ()),
-    ("desserializacao", r"pickle\.loads?\(|yaml\.load\((?![^)]*SafeLoader)|marshal\.loads|ObjectInputStream|unserialize\(",
+    ("desserializacao", r"pickle\.loads?\(|yaml\.load\((?![^)]*SafeLoader)|marshal\.loads|ObjectInputStream|unserialize\(",  # seguranca:ignorar padrão da regra, não desserializa nada
      "alta", 502, "A08", "Desserialização insegura",
      "Use formatos sem execução (JSON, yaml.safe_load) e valide a origem.", ()),
     ("tls-desligado", r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0",

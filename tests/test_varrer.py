@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import carregar_varrer
+from conftest import VARRER, carregar_varrer
 
 varrer = carregar_varrer()
 
@@ -54,6 +54,14 @@ def test_placeholder_e_supressao_nao_viram_achado(tmp_path: Path) -> None:
         'cursor.execute(f"DELETE FROM {TABELA}")  # noqa: S608\n',
     )
     assert _regras(tmp_path) == {}
+
+
+def test_varredor_nao_acusa_a_si_mesmo(tmp_path: Path) -> None:
+    # O script é copiado para o projeto do usuário e entra na varredura dele.
+    destino = ".claude/skills/auditoria-seguranca/scripts/varrer.py"
+    _write(tmp_path, destino, VARRER.read_text(encoding="utf-8"))
+    achados = [a for lista in _regras(tmp_path).values() for a in lista]
+    assert [(a.regra, a.linha) for a in achados if a.severidade in ("critica", "alta")] == []
 
 
 def test_achado_em_teste_vira_baixa_e_nao_conta_na_nota(tmp_path: Path) -> None:
