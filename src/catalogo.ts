@@ -7,6 +7,7 @@ export const SKILLS = [
   "revisar-projeto",
   "atualizar-dependencias",
   "publicar-versao",
+  "arquitetar-arquivos",
 ] as const;
 export type NomeSkill = (typeof SKILLS)[number];
 
@@ -31,6 +32,7 @@ export const DESCRICOES: Record<NomeSkill | NomeModelo, string> = {
   "revisar-projeto": "diagnóstico geral do repositório, com nota e plano",
   "atualizar-dependencias": "triagem de PRs e atualização de dependências",
   "publicar-versao": "prepara a release: versão, changelog e tag",
+  "arquitetar-arquivos": "monta a estrutura de pastas e ajuda a refatorar até ela",
   "grill-me": "questiona requisitos e decisões, uma pergunta por vez",
   "business-rules": "regras de negócio, casos extremos e regressão",
   architect: "arquitetura, módulos e ADRs",

@@ -32,7 +32,7 @@ PROPRIA_PASTA = Path(__file__).resolve().parents[1]
 # Skills instaladas pelo skills-kit, que grava nelas o carimbo de versão.
 SKILLS_DO_KIT = (
     "montar-skills", "avaliar-skills", "auditoria-seguranca", "revisar-harness", "revisar-projeto",
-    "atualizar-dependencias", "publicar-versao",
+    "atualizar-dependencias", "publicar-versao", "arquitetar-arquivos",
 )
 ARQUIVO_VERSAO = ".skills-kit-versao"
 

@@ -34,5 +34,5 @@ convention = "google"
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["templates/skills/avaliar-skills/scripts", "templates/skills/auditoria-seguranca/scripts/varrer.py", "templates/skills/revisar-harness/scripts/inventario.py", "scripts"]
+files = ["templates/skills/avaliar-skills/scripts", "templates/skills/auditoria-seguranca/scripts/varrer.py", "templates/skills/revisar-harness/scripts/inventario.py", "templates/skills/arquitetar-arquivos/scripts/estrutura.py", "scripts"]
 mypy_path = "templates/skills/avaliar-skills/scripts"

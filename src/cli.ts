@@ -28,7 +28,7 @@ Comandos:
 
 Opções do init/update:
   --skills a,b         Escolhe skills e modelos (veja "listar"); "todas" é o padrão fora do terminal
-  --so montar|eval|seguranca|harness|projeto|dependencias|versao
+  --so montar|eval|seguranca|harness|projeto|dependencias|versao|arquivos
                        Atalho para uma só skill do kit
   --agente claude|agents|todos
                        .claude/skills (padrão), .agents/skills (Codex e outros) ou os dois
@@ -66,6 +66,7 @@ const ATALHOS: Record<string, NomeSkill> = {
   projeto: "revisar-projeto",
   dependencias: "atualizar-dependencias",
   versao: "publicar-versao",
+  arquivos: "arquitetar-arquivos",
 };
 
 /** O que instalar, ou o texto do erro. Sem opção: tudo no ``init``, o que já existe no ``update``. */
@@ -137,6 +138,7 @@ function instalarCmd(args: string[], deps: Deps, modo: "init" | "update"): numbe
       ["revisar-projeto", "revisar o projeto"],
       ["atualizar-dependencias", "atualizar dependências"],
       ["publicar-versao", "preparar release"],
+      ["arquitetar-arquivos", "organizar as pastas do projeto"],
     ];
     for (const [skill, pedido] of pedidos) {
       if (tem(skill)) deps.out(`  - No seu agente, peça: "${pedido}"`);

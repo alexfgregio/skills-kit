@@ -121,7 +121,7 @@ describe("escolha de skills", () => {
   });
 
   it("interpreta números, nomes e listar", () => {
-    expect(interpretarSelecao("3 15")).toEqual({
+    expect(interpretarSelecao("3 16")).toEqual({
       skills: ["montar-skills", "auditoria-seguranca"],
       modelos: ["git"],
     });
@@ -176,6 +176,7 @@ describe("catálogo", () => {
     ["projeto", "revisar-projeto"],
     ["dependencias", "atualizar-dependencias"],
     ["versao", "publicar-versao"],
+    ["arquivos", "arquitetar-arquivos"],
   ])("--so %s instala só a %s, e o update e o doctor a reconhecem", (atalho, skill) => {
     const carimbo = join(dir, ".claude/skills", skill, ".skills-kit-versao");
     expect(run(["init", "--so", atalho, "--sem-ci"], deps({ versao: () => "1.0.0" }))).toBe(0);
@@ -192,7 +193,7 @@ describe("catálogo", () => {
   it("os próximos passos do init citam as skills instaladas", () => {
     expect(run(["init", "--sem-ci"], deps())).toBe(0);
     const texto = saida.join("\n");
-    for (const trecho of ["skills-kit harness", "revisar o projeto", "atualizar dependências", "preparar release"]) {
+    for (const trecho of ["skills-kit harness", "revisar o projeto", "atualizar dependências", "preparar release", "organizar as pastas"]) {
       expect(texto).toContain(trecho);
     }
     expect(HELP).toContain("harness [pasta]");

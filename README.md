@@ -22,6 +22,7 @@ autocontidas, sem dependência em tempo de execução além do Python 3.11+.
 | **revisar-projeto** | Diagnóstico geral do repositório (testes, CI, dependências, segurança, documentação, dívida técnica e harness), com nota por eixo, evidências, riscos, plano de ação e skills sugeridas. Em projeto novo, propõe a base inicial. | "revisar o projeto", "diagnóstico do projeto", "estou começando um projeto do zero" |
 | **atualizar-dependencias** | Faz a triagem dos PRs do Dependabot e do Renovate e das atualizações manuais. Agrupa por risco, lê changelogs e peer dependencies, atualiza um grupo por vez com os testes do projeto e reverte o que quebra. Nunca faz merge nem push sem pedido. | "atualizar dependências", "triar os PRs do Dependabot" |
 | **publicar-versao** | Prepara a release: confere a árvore e o CI, decide a versão com você, atualiza changelog e manifestos, roda os gates e cria commit e tag locais. Push, publicação e release no GitHub só com confirmação para cada ação. | "preparar release", "publicar versão", "subir a versão" |
+| **arquitetar-arquivos** | Arquiteto de arquivos: mapeia pastas e dependências, monta com você a estrutura e as regras (em `docs/estrutura.md`), planeja os movimentos, move com `git mv`, aponta as referências a corrigir e confere com os testes. Nada é movido sem aprovação. | "organizar as pastas", "reestruturar o projeto", "onde coloco este arquivo?" |
 
 O `init` também cria dois workflows do GitHub Actions: avaliação semanal das skills e varredura de
 segurança em todo PR. Cria ainda a configuração `.claude/skills-kit.toml` e põe `.skills-kit/` no `.gitignore`.
@@ -61,7 +62,7 @@ renova só o que já está instalado.
 ## Comandos
 
 ```bash
-skills-kit init [pasta] [--skills a,b | --so montar|eval|seguranca|harness|projeto|dependencias|versao] [--agente claude|agents|todos]
+skills-kit init [pasta] [--skills a,b | --so montar|eval|seguranca|harness|projeto|dependencias|versao|arquivos] [--agente claude|agents|todos]
                 [--sem-ci] [--forcar]
 skills-kit listar                       # skills e modelos disponíveis
 skills-kit update                       # atualiza scripts e referências (mantém SKILL.md e evals.toml)

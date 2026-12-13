@@ -2,6 +2,12 @@
 
 ## 0.2.1 — não publicada
 
+### Adicionado
+
+- Skill **arquitetar-arquivos**: monta a estrutura de pastas e arquivos e conduz a refatoração até ela, com
+  script que mapeia o projeto, move conforme um plano (`git mv`) e aponta as referências quebradas.
+- Atalho `--so arquivos`.
+
 ### Corrigido
 
 - Segurança: o `varrer.py` instalado no projeto não se acusa mais com dois achados altos falsos.
